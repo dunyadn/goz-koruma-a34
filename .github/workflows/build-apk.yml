@@ -66,8 +66,8 @@ jobs:
                   applicationId = "com.gozkoruma.a34"
                   minSdk = 26
                   targetSdk = 34
-                  versionCode = 1
-                  versionName = "1.0"
+                  versionCode = 2
+                  versionName = "1.1"
               }
               buildTypes {
                   release {
@@ -160,19 +160,23 @@ jobs:
               }
 
               var safeFaceRatio: Float
-                  get() = sp.getFloat("safe_face_ratio", 0.28f)
-                  set(v) = sp.edit().putFloat("safe_face_ratio", v).apply()
+                  get() = sp.getFloat("safe_face_ratio", 0.30f).coerceIn(0.16f, 0.45f)
+                  set(v) = sp.edit().putFloat("safe_face_ratio", v.coerceIn(0.16f, 0.45f)).apply()
+
+              var lastFaceRatio: Float
+                  get() = sp.getFloat("last_face_ratio", -1f)
+                  set(v) = sp.edit().putFloat("last_face_ratio", v).apply()
 
               var warmFilterEnabled: Boolean
                   get() = sp.getBoolean("warm_filter", true)
                   set(v) = sp.edit().putBoolean("warm_filter", v).apply()
 
               var overlayX: Int
-                  get() = sp.getInt("overlay_x", 180)
+                  get() = sp.getInt("overlay_x", 165)
                   set(v) = sp.edit().putInt("overlay_x", v).apply()
 
               var overlayY: Int
-                  get() = sp.getInt("overlay_y", 28)
+                  get() = sp.getInt("overlay_y", 10)
                   set(v) = sp.edit().putInt("overlay_y", v).apply()
 
               var serviceRunning: Boolean
@@ -182,6 +186,14 @@ jobs:
               var lastLux: Float
                   get() = sp.getFloat("last_lux", -1f)
                   set(v) = sp.edit().putFloat("last_lux", v).apply()
+
+              fun resetDefaults() {
+                  sp.edit()
+                      .putFloat("safe_face_ratio", 0.30f)
+                      .putInt("overlay_x", 165)
+                      .putInt("overlay_y", 10)
+                      .apply()
+              }
 
               fun getCloseCount(): Int {
                   ensureToday()
@@ -238,12 +250,11 @@ jobs:
               private val eyePath = Path()
 
               private val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                  color = Color.argb(150, 20, 20, 24)
                   style = Paint.Style.FILL
               }
               private val strokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                   style = Paint.Style.STROKE
-                  strokeWidth = 4.5f
+                  strokeWidth = 3.8f
                   strokeCap = Paint.Cap.ROUND
               }
               private val pupilPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -252,7 +263,7 @@ jobs:
               private val textPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                   color = Color.WHITE
                   textAlign = Paint.Align.CENTER
-                  textSize = 26f
+                  textSize = 22f
                   isFakeBoldText = true
               }
 
@@ -275,31 +286,31 @@ jobs:
                   val h = height.toFloat()
                   val cx = w / 2f
                   val cy = h / 2f
-                  val radius = minOf(w, h) / 2f - 2f
+                  val radius = minOf(w, h) / 2f - 1.5f
 
                   val activeColor = when (eyeState) {
-                      State.SAFE -> Color.parseColor("#B0BEC5")
+                      State.SAFE -> Color.parseColor("#CFD8DC")
                       State.TOO_CLOSE -> Color.parseColor("#FF2D2D")
                       State.BREAK -> Color.parseColor("#00E676")
                   }
                   bgPaint.color = when (eyeState) {
-                      State.TOO_CLOSE -> Color.argb(215, 70, 8, 8)
-                      State.BREAK -> Color.argb(215, 8, 56, 30)
-                      State.SAFE -> Color.argb(165, 22, 24, 28)
+                      State.TOO_CLOSE -> Color.argb(230, 85, 8, 8)
+                      State.BREAK -> Color.argb(220, 8, 56, 30)
+                      State.SAFE -> Color.argb(150, 20, 22, 26)
                   }
                   canvas.drawCircle(cx, cy, radius, bgPaint)
 
                   if (eyeState == State.BREAK && breakSecondsLeft > 0) {
                       strokePaint.color = activeColor
-                      canvas.drawCircle(cx, cy, radius - 3f, strokePaint)
+                      canvas.drawCircle(cx, cy, radius - 2.5f, strokePaint)
                       val fm = textPaint.fontMetrics
                       val ty = cy - (fm.ascent + fm.descent) / 2f
                       canvas.drawText(breakSecondsLeft.toString(), cx, ty, textPaint)
                       return
                   }
 
-                  val eyeW = radius * 1.25f
-                  val eyeH = radius * 0.65f * (1f - 0.92f * blinkProgress)
+                  val eyeW = radius * 1.32f
+                  val eyeH = radius * 0.68f * (1f - 0.92f * blinkProgress)
 
                   eyePath.reset()
                   eyePath.moveTo(cx - eyeW / 2f, cy)
@@ -312,7 +323,7 @@ jobs:
                   canvas.drawPath(eyePath, strokePaint)
 
                   if (blinkProgress < 0.7f) {
-                      val pupilR = radius * 0.23f * (1f - blinkProgress)
+                      val pupilR = radius * 0.24f * (1f - blinkProgress)
                       canvas.drawCircle(cx, cy, pupilR, pupilPaint)
                   }
               }
@@ -482,13 +493,14 @@ jobs:
           class DistanceDetector(
               private val context: Context,
               private val lifecycleOwner: LifecycleOwner,
-              private val intervalMs: Long = 2500L,
+              private val intervalMs: Long = 1500L,
               private val onFaceRatio: (Float?) -> Unit
           ) {
               private val executor = Executors.newSingleThreadExecutor()
               private val detector = FaceDetection.getClient(
                   FaceDetectorOptions.Builder()
                       .setPerformanceMode(FaceDetectorOptions.PERFORMANCE_MODE_FAST)
+                      .setMinFaceSize(0.10f)
                       .build()
               )
               private var cameraProvider: ProcessCameraProvider? = null
@@ -502,7 +514,7 @@ jobs:
                           val provider = future.get()
                           cameraProvider = provider
                           val analysis = ImageAnalysis.Builder()
-                              .setTargetResolution(Size(320, 240))
+                              .setTargetResolution(Size(640, 480))
                               .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
                               .build()
 
@@ -574,7 +586,11 @@ jobs:
           import android.content.Intent
           import android.content.IntentFilter
           import android.content.pm.ServiceInfo
+          import android.graphics.Bitmap
+          import android.graphics.Canvas
           import android.graphics.Color
+          import android.graphics.Paint
+          import android.graphics.Path
           import android.graphics.PixelFormat
           import android.os.Build
           import android.view.Gravity
@@ -584,6 +600,7 @@ jobs:
           import androidx.core.app.NotificationCompat
           import androidx.core.app.ServiceCompat
           import androidx.core.content.ContextCompat
+          import androidx.core.graphics.drawable.IconCompat
           import androidx.lifecycle.LifecycleService
 
           class EyeOverlayService : LifecycleService() {
@@ -597,6 +614,7 @@ jobs:
 
               private lateinit var prefs: Prefs
               private lateinit var wm: WindowManager
+              private lateinit var nm: NotificationManager
               private var eyeView: EyeOverlayView? = null
               private var warmOverlay: View? = null
               private var detector: DistanceDetector? = null
@@ -629,9 +647,10 @@ jobs:
                   super.onCreate()
                   prefs = Prefs(this)
                   wm = getSystemService(Context.WINDOW_SERVICE) as WindowManager
+                  nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
 
                   createChannel()
-                  val notif = buildNotification("Göz koruması aktif")
+                  val notif = buildNotification("Göz koruması aktif • Güvenli mesafe", false)
                   if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
                       ServiceCompat.startForeground(this, NOTIF_ID, notif, ServiceInfo.FOREGROUND_SERVICE_TYPE_CAMERA)
                   } else {
@@ -668,25 +687,27 @@ jobs:
                   }
                   lightMonitor.start()
 
-                  detector = DistanceDetector(this, this, 2500L) { ratio ->
-                      if (inBreak) return@DistanceDetector
-                      if (isDarkRoom && lightMonitor.lastLux < 4f) {
-                          consecutiveClose = 0
-                          return@DistanceDetector
+                  detector = DistanceDetector(this, this, 1500L) { ratio ->
+                      if (ratio != null) {
+                          prefs.lastFaceRatio = ratio
                       }
-                      val threshold = prefs.safeFaceRatio * 1.18f
+                      if (inBreak) return@DistanceDetector
+
+                      val threshold = prefs.safeFaceRatio * 1.12f
                       if (ratio != null && ratio > threshold) {
                           consecutiveClose++
                           if (consecutiveClose >= 2 && !isCurrentlyTooClose) {
                               isCurrentlyTooClose = true
                               prefs.incrementCloseCount()
                               eyeView?.post { eyeView?.eyeState = EyeOverlayView.State.TOO_CLOSE }
+                              nm.notify(NOTIF_ID, buildNotification("ÇOK YAKIN! Telefonu biraz uzaklaştırın", true))
                           }
-                      } else {
+                      } else if (ratio != null) {
                           consecutiveClose = 0
                           if (isCurrentlyTooClose) {
                               isCurrentlyTooClose = false
                               eyeView?.post { eyeView?.eyeState = EyeOverlayView.State.SAFE }
+                              nm.notify(NOTIF_ID, buildNotification("Göz koruması aktif • Güvenli mesafe", false))
                           }
                       }
                   }
@@ -712,17 +733,24 @@ jobs:
               }
 
               private fun setupEyeOverlay() {
-                  val sizePx = (34 * resources.displayMetrics.density).toInt()
+                  val sizePx = (26 * resources.displayMetrics.density).toInt()
                   val params = WindowManager.LayoutParams(
                       sizePx,
                       sizePx,
                       WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
-                      WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+                      WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                          WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
+                          WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
                       PixelFormat.TRANSLUCENT
                   ).apply {
                       gravity = Gravity.TOP or Gravity.START
                       x = prefs.overlayX
                       y = prefs.overlayY
+                      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                          layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
+                      } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                          layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+                      }
                   }
 
                   val view = EyeOverlayView(this)
@@ -771,7 +799,8 @@ jobs:
                               WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
                               WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
                                   WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
-                                  WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+                                  WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
+                                  WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
                               PixelFormat.TRANSLUCENT
                           )
                           try {
@@ -789,20 +818,43 @@ jobs:
                   }
               }
 
+              private fun createEyeStatusIcon(alert: Boolean): IconCompat {
+                  val bmp = Bitmap.createBitmap(48, 48, Bitmap.Config.ARGB_8888)
+                  val canvas = Canvas(bmp)
+                  val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                      color = Color.WHITE
+                      style = Paint.Style.STROKE
+                      strokeWidth = 4.5f
+                  }
+                  val path = Path().apply {
+                      moveTo(4f, 24f)
+                      quadTo(24f, 6f, 44f, 24f)
+                      quadTo(24f, 42f, 4f, 24f)
+                      close()
+                  }
+                  canvas.drawPath(path, paint)
+                  val fill = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                      color = Color.WHITE
+                      style = Paint.Style.FILL
+                  }
+                  canvas.drawCircle(24f, 24f, if (alert) 9f else 6f, fill)
+                  return IconCompat.createWithBitmap(bmp)
+              }
+
               private fun createChannel() {
-                  val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
                   val ch = NotificationChannel(CHANNEL_ID, "Göz Koruma Servisi", NotificationManager.IMPORTANCE_LOW)
                   nm.createNotificationChannel(ch)
               }
 
-              private fun buildNotification(text: String): Notification {
+              private fun buildNotification(text: String, alert: Boolean): Notification {
                   val openIntent = PendingIntent.getActivity(
                       this, 0, Intent(this, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE
                   )
                   return NotificationCompat.Builder(this, CHANNEL_ID)
                       .setContentTitle("Göz Koruma A34")
                       .setContentText(text)
-                      .setSmallIcon(android.R.drawable.ic_menu_view)
+                      .setSmallIcon(createEyeStatusIcon(alert))
+                      .setColor(if (alert) Color.RED else Color.GRAY)
                       .setContentIntent(openIntent)
                       .setOngoing(true)
                       .build()
@@ -832,6 +884,8 @@ jobs:
           import android.os.Build
           import android.os.Bundle
           import android.os.CountDownTimer
+          import android.os.Handler
+          import android.os.Looper
           import android.os.PowerManager
           import android.provider.Settings
           import android.widget.Button
@@ -843,6 +897,7 @@ jobs:
           import androidx.activity.result.contract.ActivityResultContracts
           import androidx.appcompat.app.AppCompatActivity
           import androidx.core.content.ContextCompat
+          import java.util.Locale
 
           class MainActivity : AppCompatActivity() {
               private lateinit var prefs: Prefs
@@ -850,6 +905,14 @@ jobs:
               private lateinit var statsText: TextView
               private lateinit var calibrateBtn: Button
               private var calDetector: DistanceDetector? = null
+              private val uiHandler = Handler(Looper.getMainLooper())
+
+              private val uiTicker = object : Runnable {
+                  override fun run() {
+                      refreshUi()
+                      uiHandler.postDelayed(this, 1500L)
+                  }
+              }
 
               private val permLauncher = registerForActivityResult(
                   ActivityResultContracts.RequestMultiplePermissions()
@@ -867,13 +930,13 @@ jobs:
                   scroll.addView(root)
 
                   val title = TextView(this).apply {
-                      text = "Göz Koruma A34"
+                      text = "Göz Koruma A34 (v1.1)"
                       textSize = 26f
                       setPadding(0, 0, 0, 12)
                   }
                   statusText = TextView(this).apply {
                       textSize = 15f
-                      setPadding(0, 0, 0, 24)
+                      setPadding(0, 0, 0, 20)
                   }
                   statsText = TextView(this).apply {
                       textSize = 15f
@@ -915,6 +978,15 @@ jobs:
                   calibrateBtn = Button(this).apply {
                       text = "5 sn Güvenli Mesafe Kalibrasyonu (~35 cm)"
                       setOnClickListener { startCalibration() }
+                  }
+
+                  val resetBtn = Button(this).apply {
+                      text = "Kalibrasyonu & İkon Konumunu Sıfırla"
+                      setOnClickListener {
+                          prefs.resetDefaults()
+                          Toast.makeText(this@MainActivity, "Varsayılan değerlere (0.30) sıfırlandı.", Toast.LENGTH_SHORT).show()
+                          refreshUi()
+                      }
                   }
 
                   val vibBtn = Button(this).apply {
@@ -959,6 +1031,7 @@ jobs:
                   root.addView(overlayBtn)
                   root.addView(batteryBtn)
                   root.addView(calibrateBtn)
+                  root.addView(resetBtn)
                   root.addView(vibBtn)
                   root.addView(breakTestBtn)
                   root.addView(warmSwitch)
@@ -969,6 +1042,12 @@ jobs:
               override fun onResume() {
                   super.onResume()
                   refreshUi()
+                  uiHandler.postDelayed(uiTicker, 1500L)
+              }
+
+              override fun onPause() {
+                  uiHandler.removeCallbacks(uiTicker)
+                  super.onPause()
               }
 
               private fun hasCamera(): Boolean =
@@ -1012,39 +1091,54 @@ jobs:
                       return
                   }
                   val wasRunning = prefs.serviceRunning
+                  calibrateBtn.isEnabled = false
                   if (wasRunning) {
                       startService(Intent(this, EyeOverlayService::class.java).apply { action = EyeOverlayService.ACTION_STOP })
+                      prefs.serviceRunning = false
                   }
 
-                  val samples = mutableListOf<Float>()
-                  calibrateBtn.isEnabled = false
-                  calDetector = DistanceDetector(this, this, 450L) { ratio ->
-                      if (ratio != null) synchronized(samples) { samples.add(ratio) }
-                  }
-                  calDetector?.start()
+                  uiHandler.postDelayed({
+                      val samples = mutableListOf<Float>()
+                      calDetector = DistanceDetector(this, this, 350L) { ratio ->
+                          if (ratio != null) {
+                              prefs.lastFaceRatio = ratio
+                              synchronized(samples) { samples.add(ratio) }
+                          }
+                      }
+                      calDetector?.start()
 
-                  object : CountDownTimer(5000L, 1000L) {
-                      override fun onTick(ms: Long) {
-                          calibrateBtn.text = "Telefonu ~35 cm tutun... ${(ms / 1000L) + 1} sn"
-                      }
-                      override fun onFinish() {
-                          calDetector?.release()
-                          calDetector = null
-                          calibrateBtn.isEnabled = true
-                          calibrateBtn.text = "5 sn Güvenli Mesafe Kalibrasyonu (~35 cm)"
-                          val avg = synchronized(samples) { if (samples.isNotEmpty()) samples.average().toFloat() else null }
-                          if (avg != null) {
-                              prefs.safeFaceRatio = avg
-                              Toast.makeText(this@MainActivity, "Güvenli mesafe kaydedildi!", Toast.LENGTH_LONG).show()
-                          } else {
-                              Toast.makeText(this@MainActivity, "Yüz algılanamadı, ışıklı ortamda tekrar deneyin.", Toast.LENGTH_LONG).show()
+                      object : CountDownTimer(5000L, 1000L) {
+                          override fun onTick(ms: Long) {
+                              calibrateBtn.text = "Telefonu ~35 cm tutun... ${(ms / 1000L) + 1} sn"
                           }
-                          if (wasRunning) {
-                              ContextCompat.startForegroundService(this@MainActivity, Intent(this@MainActivity, EyeOverlayService::class.java))
+                          override fun onFinish() {
+                              calDetector?.release()
+                              calDetector = null
+                              calibrateBtn.isEnabled = true
+                              calibrateBtn.text = "5 sn Güvenli Mesafe Kalibrasyonu (~35 cm)"
+                              val avg = synchronized(samples) { if (samples.isNotEmpty()) samples.average().toFloat() else null }
+                              if (avg != null) {
+                                  prefs.safeFaceRatio = avg
+                                  Toast.makeText(
+                                      this@MainActivity,
+                                      "Kaydedildi! Güvenli oran: ${String.format(Locale.US, "%.2f", prefs.safeFaceRatio)}",
+                                      Toast.LENGTH_LONG
+                                  ).show()
+                              } else {
+                                  Toast.makeText(this@MainActivity, "Yüz algılanamadı. Ekran parlaklığını artırıp tekrar deneyin.", Toast.LENGTH_LONG).show()
+                              }
+                              if (wasRunning) {
+                                  uiHandler.postDelayed({
+                                      ContextCompat.startForegroundService(this@MainActivity, Intent(this@MainActivity, EyeOverlayService::class.java))
+                                      prefs.serviceRunning = true
+                                      refreshUi()
+                                  }, 350L)
+                              } else {
+                                  refreshUi()
+                              }
                           }
-                          refreshUi()
-                      }
-                  }.start()
+                      }.start()
+                  }, if (wasRunning) 450L else 50L)
               }
 
               private fun refreshUi() {
@@ -1053,7 +1147,9 @@ jobs:
                   val state = if (prefs.serviceRunning) "AKTİF" else "KAPALI"
                   statusText.text = "Servis: $state | Kamera: $camOk | Overlay: $ovlOk"
                   val luxStr = if (prefs.lastLux >= 0f) "${prefs.lastLux.toInt()} lux" else "-"
-                  statsText.text = "Günlük Karne\n• Yaklaşma Uyarısı: ${prefs.getCloseCount()}\n• Tamamlanan 20-20-20 Molası: ${prefs.getBreakCount()}\n• Güvenli Yüz Oranı: ${String.format("%.2f", prefs.safeFaceRatio)}\n• Ortam Işığı: $luxStr"
+                  val liveStr = if (prefs.lastFaceRatio > 0f) String.format(Locale.US, "%.2f", prefs.lastFaceRatio) else "Algılanmadı"
+                  val limitStr = String.format(Locale.US, "%.2f", prefs.safeFaceRatio * 1.12f)
+                  statsText.text = "Günlük Karne\n• Yaklaşma Uyarısı: ${prefs.getCloseCount()}\n• Tamamlanan 20-20-20 Molası: ${prefs.getBreakCount()}\n• Güvenli Oran / Eşik: ${String.format(Locale.US, "%.2f", prefs.safeFaceRatio)} / $limitStr\n• Anlık Yüz Oranı: $liveStr\n• Ortam Işığı: $luxStr"
               }
           }
           EOF
