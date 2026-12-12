@@ -66,8 +66,8 @@ jobs:
                   applicationId = "com.gozkoruma.a34"
                   minSdk = 26
                   targetSdk = 34
-                  versionCode = 2
-                  versionName = "1.1"
+                  versionCode = 3
+                  versionName = "1.2"
               }
               buildTypes {
                   release {
@@ -97,7 +97,14 @@ jobs:
           cat << 'EOF' > app/src/main/res/values/themes.xml
           <?xml version="1.0" encoding="utf-8"?>
           <resources>
-              <style name="Theme.GozKorumaA34" parent="Theme.Material3.DayNight.NoActionBar" />
+              <style name="Theme.GozKorumaA34" parent="Theme.Material3.Dark.NoActionBar">
+                  <item name="colorPrimary">#00D2C6</item>
+                  <item name="colorOnPrimary">#041F1E</item>
+                  <item name="colorSurface">#151A24</item>
+                  <item name="android:windowBackground">#0B0E14</item>
+                  <item name="android:statusBarColor">#0B0E14</item>
+                  <item name="android:navigationBarColor">#0B0E14</item>
+              </style>
           </resources>
           EOF
 
@@ -160,8 +167,8 @@ jobs:
               }
 
               var safeFaceRatio: Float
-                  get() = sp.getFloat("safe_face_ratio", 0.30f).coerceIn(0.16f, 0.45f)
-                  set(v) = sp.edit().putFloat("safe_face_ratio", v.coerceIn(0.16f, 0.45f)).apply()
+                  get() = sp.getFloat("safe_face_ratio", 0.36f).coerceIn(0.18f, 0.55f)
+                  set(v) = sp.edit().putFloat("safe_face_ratio", v.coerceIn(0.18f, 0.55f)).apply()
 
               var lastFaceRatio: Float
                   get() = sp.getFloat("last_face_ratio", -1f)
@@ -172,11 +179,11 @@ jobs:
                   set(v) = sp.edit().putBoolean("warm_filter", v).apply()
 
               var overlayX: Int
-                  get() = sp.getInt("overlay_x", 165)
+                  get() = sp.getInt("overlay_x", 148)
                   set(v) = sp.edit().putInt("overlay_x", v).apply()
 
               var overlayY: Int
-                  get() = sp.getInt("overlay_y", 10)
+                  get() = sp.getInt("overlay_y", 18)
                   set(v) = sp.edit().putInt("overlay_y", v).apply()
 
               var serviceRunning: Boolean
@@ -189,9 +196,9 @@ jobs:
 
               fun resetDefaults() {
                   sp.edit()
-                      .putFloat("safe_face_ratio", 0.30f)
-                      .putInt("overlay_x", 165)
-                      .putInt("overlay_y", 10)
+                      .putFloat("safe_face_ratio", 0.36f)
+                      .putInt("overlay_x", 148)
+                      .putInt("overlay_y", 18)
                       .apply()
               }
 
@@ -226,6 +233,8 @@ jobs:
           import android.graphics.Color
           import android.graphics.Paint
           import android.graphics.Path
+          import android.graphics.RadialGradient
+          import android.graphics.Shader
           import android.view.View
           import android.view.animation.AccelerateDecelerateInterpolator
 
@@ -249,21 +258,20 @@ jobs:
               private var blinkProgress = 0f
               private val eyePath = Path()
 
-              private val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+              private val glowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                   style = Paint.Style.FILL
               }
               private val strokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                   style = Paint.Style.STROKE
-                  strokeWidth = 3.8f
                   strokeCap = Paint.Cap.ROUND
+                  strokeJoin = Paint.Join.ROUND
               }
               private val pupilPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                   style = Paint.Style.FILL
               }
               private val textPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                  color = Color.WHITE
+                  color = Color.parseColor("#2EE59D")
                   textAlign = Paint.Align.CENTER
-                  textSize = 22f
                   isFakeBoldText = true
               }
 
@@ -286,31 +294,41 @@ jobs:
                   val h = height.toFloat()
                   val cx = w / 2f
                   val cy = h / 2f
-                  val radius = minOf(w, h) / 2f - 1.5f
+                  val d = resources.displayMetrics.density
 
-                  val activeColor = when (eyeState) {
-                      State.SAFE -> Color.parseColor("#CFD8DC")
-                      State.TOO_CLOSE -> Color.parseColor("#FF2D2D")
-                      State.BREAK -> Color.parseColor("#00E676")
-                  }
-                  bgPaint.color = when (eyeState) {
-                      State.TOO_CLOSE -> Color.argb(230, 85, 8, 8)
-                      State.BREAK -> Color.argb(220, 8, 56, 30)
-                      State.SAFE -> Color.argb(150, 20, 22, 26)
-                  }
-                  canvas.drawCircle(cx, cy, radius, bgPaint)
-
-                  if (eyeState == State.BREAK && breakSecondsLeft > 0) {
-                      strokePaint.color = activeColor
-                      canvas.drawCircle(cx, cy, radius - 2.5f, strokePaint)
+                  if (eyeState == State.TOO_CLOSE) {
+                      val glowR = minOf(w, h) * 0.56f
+                      glowPaint.shader = RadialGradient(
+                          cx, cy, glowR,
+                          intArrayOf(Color.argb(175, 255, 45, 70), Color.argb(65, 255, 45, 70), Color.TRANSPARENT),
+                          floatArrayOf(0.25f, 0.65f, 1f),
+                          Shader.TileMode.CLAMP
+                      )
+                      canvas.drawCircle(cx, cy, glowR, glowPaint)
+                  } else if (eyeState == State.BREAK) {
+                      val glowR = minOf(w, h) * 0.54f
+                      glowPaint.shader = RadialGradient(
+                          cx, cy, glowR,
+                          intArrayOf(Color.argb(135, 0, 230, 118), Color.TRANSPARENT),
+                          floatArrayOf(0.3f, 1f),
+                          Shader.TileMode.CLAMP
+                      )
+                      canvas.drawCircle(cx, cy, glowR, glowPaint)
+                      textPaint.textSize = 11.5f * d
                       val fm = textPaint.fontMetrics
                       val ty = cy - (fm.ascent + fm.descent) / 2f
                       canvas.drawText(breakSecondsLeft.toString(), cx, ty, textPaint)
                       return
                   }
 
-                  val eyeW = radius * 1.32f
-                  val eyeH = radius * 0.68f * (1f - 0.92f * blinkProgress)
+                  val activeColor = when (eyeState) {
+                      State.SAFE -> Color.parseColor("#B8C4CE")
+                      State.TOO_CLOSE -> Color.parseColor("#FF2D46")
+                      State.BREAK -> Color.parseColor("#2EE59D")
+                  }
+
+                  val eyeW = w * 0.62f
+                  val eyeH = h * 0.44f * (1f - 0.92f * blinkProgress)
 
                   eyePath.reset()
                   eyePath.moveTo(cx - eyeW / 2f, cy)
@@ -318,12 +336,13 @@ jobs:
                   eyePath.quadTo(cx, cy + eyeH, cx - eyeW / 2f, cy)
                   eyePath.close()
 
+                  strokePaint.strokeWidth = 1.85f * d
                   strokePaint.color = activeColor
                   pupilPaint.color = activeColor
                   canvas.drawPath(eyePath, strokePaint)
 
                   if (blinkProgress < 0.7f) {
-                      val pupilR = radius * 0.24f * (1f - blinkProgress)
+                      val pupilR = (eyeH * 0.44f).coerceAtLeast(1.8f * d) * (1f - blinkProgress)
                       canvas.drawCircle(cx, cy, pupilR, pupilPaint)
                   }
               }
@@ -586,11 +605,7 @@ jobs:
           import android.content.Intent
           import android.content.IntentFilter
           import android.content.pm.ServiceInfo
-          import android.graphics.Bitmap
-          import android.graphics.Canvas
           import android.graphics.Color
-          import android.graphics.Paint
-          import android.graphics.Path
           import android.graphics.PixelFormat
           import android.os.Build
           import android.view.Gravity
@@ -600,7 +615,6 @@ jobs:
           import androidx.core.app.NotificationCompat
           import androidx.core.app.ServiceCompat
           import androidx.core.content.ContextCompat
-          import androidx.core.graphics.drawable.IconCompat
           import androidx.lifecycle.LifecycleService
 
           class EyeOverlayService : LifecycleService() {
@@ -608,7 +622,8 @@ jobs:
                   const val ACTION_STOP = "com.gozkoruma.a34.STOP"
                   const val ACTION_TEST_BREAK = "com.gozkoruma.a34.TEST_BREAK"
                   const val ACTION_UPDATE_FILTER = "com.gozkoruma.a34.UPDATE_FILTER"
-                  private const val CHANNEL_ID = "goz_koruma_channel"
+                  const val ACTION_UPDATE_POS = "com.gozkoruma.a34.UPDATE_POS"
+                  private const val CHANNEL_ID = "goz_koruma_silent_v2"
                   private const val NOTIF_ID = 1034
               }
 
@@ -616,6 +631,7 @@ jobs:
               private lateinit var wm: WindowManager
               private lateinit var nm: NotificationManager
               private var eyeView: EyeOverlayView? = null
+              private var eyeParams: WindowManager.LayoutParams? = null
               private var warmOverlay: View? = null
               private var detector: DistanceDetector? = null
               private lateinit var breakManager: BreakTimerManager
@@ -650,7 +666,7 @@ jobs:
                   nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
 
                   createChannel()
-                  val notif = buildNotification("Göz koruması aktif • Güvenli mesafe", false)
+                  val notif = buildNotification("Güvenli mesafe aktif")
                   if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
                       ServiceCompat.startForeground(this, NOTIF_ID, notif, ServiceInfo.FOREGROUND_SERVICE_TYPE_CAMERA)
                   } else {
@@ -693,21 +709,21 @@ jobs:
                       }
                       if (inBreak) return@DistanceDetector
 
-                      val threshold = prefs.safeFaceRatio * 1.12f
+                      val threshold = prefs.safeFaceRatio * 1.14f
                       if (ratio != null && ratio > threshold) {
                           consecutiveClose++
                           if (consecutiveClose >= 2 && !isCurrentlyTooClose) {
                               isCurrentlyTooClose = true
                               prefs.incrementCloseCount()
                               eyeView?.post { eyeView?.eyeState = EyeOverlayView.State.TOO_CLOSE }
-                              nm.notify(NOTIF_ID, buildNotification("ÇOK YAKIN! Telefonu biraz uzaklaştırın", true))
+                              nm.notify(NOTIF_ID, buildNotification("Çok yakın! Telefonu biraz uzaklaştırın"))
                           }
                       } else if (ratio != null) {
                           consecutiveClose = 0
                           if (isCurrentlyTooClose) {
                               isCurrentlyTooClose = false
                               eyeView?.post { eyeView?.eyeState = EyeOverlayView.State.SAFE }
-                              nm.notify(NOTIF_ID, buildNotification("Göz koruması aktif • Güvenli mesafe", false))
+                              nm.notify(NOTIF_ID, buildNotification("Güvenli mesafe aktif"))
                           }
                       }
                   }
@@ -728,15 +744,24 @@ jobs:
                       ACTION_STOP -> stopSelf()
                       ACTION_TEST_BREAK -> breakManager.startBreak()
                       ACTION_UPDATE_FILTER -> updateWarmOverlay()
+                      ACTION_UPDATE_POS -> {
+                          eyeParams?.let { p ->
+                              p.x = prefs.overlayX
+                              p.y = prefs.overlayY
+                              eyeView?.let { v -> wm.updateViewLayout(v, p) }
+                          }
+                      }
                   }
                   return START_STICKY
               }
 
               private fun setupEyeOverlay() {
-                  val sizePx = (26 * resources.displayMetrics.density).toInt()
+                  val d = resources.displayMetrics.density
+                  val wPx = (32 * d).toInt()
+                  val hPx = (24 * d).toInt()
                   val params = WindowManager.LayoutParams(
-                      sizePx,
-                      sizePx,
+                      wPx,
+                      hPx,
                       WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
                       WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
                           WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
@@ -784,6 +809,7 @@ jobs:
                   }
                   wm.addView(view, params)
                   eyeView = view
+                  eyeParams = params
               }
 
               private fun updateWarmOverlay() {
@@ -818,43 +844,22 @@ jobs:
                   }
               }
 
-              private fun createEyeStatusIcon(alert: Boolean): IconCompat {
-                  val bmp = Bitmap.createBitmap(48, 48, Bitmap.Config.ARGB_8888)
-                  val canvas = Canvas(bmp)
-                  val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                      color = Color.WHITE
-                      style = Paint.Style.STROKE
-                      strokeWidth = 4.5f
-                  }
-                  val path = Path().apply {
-                      moveTo(4f, 24f)
-                      quadTo(24f, 6f, 44f, 24f)
-                      quadTo(24f, 42f, 4f, 24f)
-                      close()
-                  }
-                  canvas.drawPath(path, paint)
-                  val fill = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                      color = Color.WHITE
-                      style = Paint.Style.FILL
-                  }
-                  canvas.drawCircle(24f, 24f, if (alert) 9f else 6f, fill)
-                  return IconCompat.createWithBitmap(bmp)
-              }
-
               private fun createChannel() {
-                  val ch = NotificationChannel(CHANNEL_ID, "Göz Koruma Servisi", NotificationManager.IMPORTANCE_LOW)
+                  val ch = NotificationChannel(CHANNEL_ID, "Göz Koruma (Sessiz)", NotificationManager.IMPORTANCE_MIN)
+                  ch.setShowBadge(false)
                   nm.createNotificationChannel(ch)
               }
 
-              private fun buildNotification(text: String, alert: Boolean): Notification {
+              private fun buildNotification(text: String): Notification {
                   val openIntent = PendingIntent.getActivity(
                       this, 0, Intent(this, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE
                   )
                   return NotificationCompat.Builder(this, CHANNEL_ID)
                       .setContentTitle("Göz Koruma A34")
                       .setContentText(text)
-                      .setSmallIcon(createEyeStatusIcon(alert))
-                      .setColor(if (alert) Color.RED else Color.GRAY)
+                      .setSmallIcon(android.R.drawable.ic_menu_view)
+                      .setPriority(NotificationCompat.PRIORITY_MIN)
+                      .setSilent(true)
                       .setContentIntent(openIntent)
                       .setOngoing(true)
                       .build()
@@ -879,7 +884,10 @@ jobs:
           import android.Manifest
           import android.content.Intent
           import android.content.pm.PackageManager
+          import android.content.res.ColorStateList
           import android.graphics.Color
+          import android.graphics.Typeface
+          import android.graphics.drawable.GradientDrawable
           import android.net.Uri
           import android.os.Build
           import android.os.Bundle
@@ -888,29 +896,52 @@ jobs:
           import android.os.Looper
           import android.os.PowerManager
           import android.provider.Settings
-          import android.widget.Button
+          import android.view.Gravity
+          import android.view.View
           import android.widget.LinearLayout
           import android.widget.ScrollView
-          import android.widget.Switch
           import android.widget.TextView
           import android.widget.Toast
           import androidx.activity.result.contract.ActivityResultContracts
           import androidx.appcompat.app.AppCompatActivity
           import androidx.core.content.ContextCompat
+          import com.google.android.material.button.MaterialButton
+          import com.google.android.material.card.MaterialCardView
+          import com.google.android.material.materialswitch.MaterialSwitch
+          import com.google.android.material.progressindicator.LinearProgressIndicator
           import java.util.Locale
 
           class MainActivity : AppCompatActivity() {
               private lateinit var prefs: Prefs
-              private lateinit var statusText: TextView
-              private lateinit var statsText: TextView
-              private lateinit var calibrateBtn: Button
+              private lateinit var statusPill: TextView
+              private lateinit var liveDistanceLabel: TextView
+              private lateinit var distanceBar: LinearProgressIndicator
+              private lateinit var toggleBtn: MaterialButton
+              private lateinit var calibrateBtn: MaterialButton
+              private lateinit var valClose: TextView
+              private lateinit var valBreaks: TextView
+              private lateinit var valLux: TextView
+              private lateinit var valThreshold: TextView
+              private lateinit var permCamBtn: MaterialButton
+              private lateinit var permOvlBtn: MaterialButton
+              private lateinit var permBatBtn: MaterialButton
               private var calDetector: DistanceDetector? = null
               private val uiHandler = Handler(Looper.getMainLooper())
+
+              private val bgDark = Color.parseColor("#0B0E14")
+              private val cardDark = Color.parseColor("#151A24")
+              private val strokeDark = Color.parseColor("#232B3A")
+              private val accentCyan = Color.parseColor("#00D2C6")
+              private val accentRed = Color.parseColor("#FF2D46")
+              private val accentGreen = Color.parseColor("#2EE59D")
+              private val accentAmber = Color.parseColor("#FFB74D")
+              private val textPrimary = Color.parseColor("#F1F5F9")
+              private val textMuted = Color.parseColor("#8B98A9")
 
               private val uiTicker = object : Runnable {
                   override fun run() {
                       refreshUi()
-                      uiHandler.postDelayed(this, 1500L)
+                      uiHandler.postDelayed(this, 1200L)
                   }
               }
 
@@ -918,101 +949,153 @@ jobs:
                   ActivityResultContracts.RequestMultiplePermissions()
               ) { refreshUi() }
 
+              private fun dp(v: Int): Int = (v * resources.displayMetrics.density).toInt()
+
               override fun onCreate(savedInstanceState: Bundle?) {
                   super.onCreate(savedInstanceState)
                   prefs = Prefs(this)
+                  window.statusBarColor = bgDark
+                  window.navigationBarColor = bgDark
 
-                  val scroll = ScrollView(this)
+                  val scroll = ScrollView(this).apply { setBackgroundColor(bgDark) }
                   val root = LinearLayout(this).apply {
                       orientation = LinearLayout.VERTICAL
-                      setPadding(48, 72, 48, 72)
+                      setPadding(dp(20), dp(22), dp(20), dp(36))
                   }
                   scroll.addView(root)
 
-                  val title = TextView(this).apply {
-                      text = "Göz Koruma A34 (v1.1)"
-                      textSize = 26f
-                      setPadding(0, 0, 0, 12)
+                  // Header Row
+                  val header = LinearLayout(this).apply {
+                      orientation = LinearLayout.HORIZONTAL
+                      gravity = Gravity.CENTER_VERTICAL
+                      setPadding(0, 0, 0, dp(16))
                   }
-                  statusText = TextView(this).apply {
-                      textSize = 15f
-                      setPadding(0, 0, 0, 20)
+                  val titleCol = LinearLayout(this).apply {
+                      orientation = LinearLayout.VERTICAL
+                      layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
                   }
-                  statsText = TextView(this).apply {
-                      textSize = 15f
-                      setPadding(24, 24, 24, 24)
-                      setBackgroundColor(Color.argb(30, 120, 144, 156))
+                  titleCol.addView(TextView(this).apply {
+                      text = "Göz Koruma A34"
+                      textSize = 24f
+                      setTextColor(textPrimary)
+                      setTypeface(null, Typeface.BOLD)
+                  })
+                  titleCol.addView(TextView(this).apply {
+                      text = "Durum Çubuğu • Mesafe & 20-20-20"
+                      textSize = 12.5f
+                      setTextColor(textMuted)
+                  })
+                  statusPill = TextView(this).apply {
+                      textSize = 12f
+                      setTypeface(null, Typeface.BOLD)
+                      setPadding(dp(12), dp(6), dp(12), dp(6))
                   }
+                  header.addView(titleCol)
+                  header.addView(statusPill)
+                  root.addView(header)
 
-                  val toggleBtn = Button(this).apply {
-                      text = "Korumayı Başlat / Durdur"
+                  // Hero Live Monitor Card
+                  val heroCard = makeCard()
+                  val heroCol = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+                  liveDistanceLabel = TextView(this).apply {
+                      textSize = 14f
+                      setTextColor(textPrimary)
+                      setTypeface(null, Typeface.BOLD)
+                      setPadding(0, 0, 0, dp(10))
+                  }
+                  distanceBar = LinearProgressIndicator(this).apply {
+                      max = 100
+                      trackThickness = dp(8)
+                      trackCornerRadius = dp(6)
+                      trackColor = Color.parseColor("#232B3A")
+                      setIndicatorColor(accentCyan)
+                  }
+                  toggleBtn = MaterialButton(this).apply {
+                      text = "Korumayı Başlat"
+                      textSize = 15f
+                      isAllCaps = false
+                      cornerRadius = dp(16)
+                      setTypeface(null, Typeface.BOLD)
+                      layoutParams = LinearLayout.LayoutParams(
+                          LinearLayout.LayoutParams.MATCH_PARENT, dp(52)
+                      ).apply { topMargin = dp(16) }
                       setOnClickListener { toggleService() }
                   }
+                  heroCol.addView(liveDistanceLabel)
+                  heroCol.addView(distanceBar)
+                  heroCol.addView(toggleBtn)
+                  heroCard.addView(heroCol)
+                  root.addView(heroCard)
 
-                  val permBtn = Button(this).apply {
-                      text = "1. Kamera & Bildirim İzni Ver"
-                      setOnClickListener { requestBasePermissions() }
+                  // 2x2 Metrics Grid
+                  val row1 = LinearLayout(this).apply {
+                      orientation = LinearLayout.HORIZONTAL
+                      layoutParams = LinearLayout.LayoutParams(
+                          LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
+                      ).apply { topMargin = dp(12) }
                   }
+                  val (c1, v1) = makeMetricTile("Yaklaşma", accentRed)
+                  val (c2, v2) = makeMetricTile("20-20-20 Mola", accentGreen)
+                  valClose = v1
+                  valBreaks = v2
+                  row1.addView(c1, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = dp(6) })
+                  row1.addView(c2, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { marginStart = dp(6) })
+                  root.addView(row1)
 
-                  val overlayBtn = Button(this).apply {
-                      text = "2. Üstte Göster İzni (Overlay)"
-                      setOnClickListener {
-                          val i = Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:$packageName"))
-                          startActivity(i)
+                  val row2 = LinearLayout(this).apply {
+                      orientation = LinearLayout.HORIZONTAL
+                      layoutParams = LinearLayout.LayoutParams(
+                          LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
+                      ).apply { topMargin = dp(12) }
+                  }
+                  val (c3, v3) = makeMetricTile("Ortam Işığı", accentAmber)
+                  val (c4, v4) = makeMetricTile("Güvenli / Eşik", accentCyan)
+                  valLux = v3
+                  valThreshold = v4
+                  row2.addView(c3, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = dp(6) })
+                  row2.addView(c4, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { marginStart = dp(6) })
+                  root.addView(row2)
+
+                  // Calibration & Position Card
+                  val calCard = makeCard(topMarginDp = 12)
+                  val calCol = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+                  calCol.addView(sectionTitle("Kalibrasyon & İkon Hizalama"))
+                  calibrateBtn = makeSecondaryButton("5 sn Güvenli Mesafe Kalibrasyonu (~35 cm)") { startCalibration() }
+                  val posRow = LinearLayout(this).apply {
+                      orientation = LinearLayout.HORIZONTAL
+                      layoutParams = LinearLayout.LayoutParams(
+                          LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
+                      ).apply { topMargin = dp(8) }
+                  }
+                  posRow.addView(makeSmallPill("◀ Sola") { nudgeOverlay(-8, 0) }, LinearLayout.LayoutParams(0, dp(40), 1f).apply { marginEnd = dp(4) })
+                  posRow.addView(makeSmallPill("Sağa ▶") { nudgeOverlay(8, 0) }, LinearLayout.LayoutParams(0, dp(40), 1f).apply { marginHorizontal(dp(4)) })
+                  posRow.addView(makeSmallPill("▲ Yukarı") { nudgeOverlay(0, -4) }, LinearLayout.LayoutParams(0, dp(40), 1f).apply { marginHorizontal(dp(4)) })
+                  posRow.addView(makeSmallPill("▼ Aşağı") { nudgeOverlay(0, 4) }, LinearLayout.LayoutParams(0, dp(40), 1f).apply { marginStart = dp(4) })
+
+                  val resetBtn = makeSecondaryButton("Varsayılanlara Sıfırla (0.36 & Saat Yanı)") {
+                      prefs.resetDefaults()
+                      if (prefs.serviceRunning) {
+                          startService(Intent(this, EyeOverlayService::class.java).apply { action = EyeOverlayService.ACTION_UPDATE_POS })
                       }
+                      Toast.makeText(this, "Varsayılan konuma ve orana sıfırlandı.", Toast.LENGTH_SHORT).show()
+                      refreshUi()
                   }
+                  calCol.addView(calibrateBtn)
+                  calCol.addView(posRow)
+                  calCol.addView(resetBtn)
+                  calCard.addView(calCol)
+                  root.addView(calCard)
 
-                  val batteryBtn = Button(this).apply {
-                      text = "3. Samsung Pil Kısıtlamasını Kaldır"
-                      setOnClickListener {
-                          val pm = getSystemService(POWER_SERVICE) as PowerManager
-                          if (!pm.isIgnoringBatteryOptimizations(packageName)) {
-                              val i = Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, Uri.parse("package:$packageName"))
-                              startActivity(i)
-                          } else {
-                              Toast.makeText(this@MainActivity, "Pil kısıtlaması zaten kapalı!", Toast.LENGTH_SHORT).show()
-                          }
-                      }
-                  }
-
-                  calibrateBtn = Button(this).apply {
-                      text = "5 sn Güvenli Mesafe Kalibrasyonu (~35 cm)"
-                      setOnClickListener { startCalibration() }
-                  }
-
-                  val resetBtn = Button(this).apply {
-                      text = "Kalibrasyonu & İkon Konumunu Sıfırla"
-                      setOnClickListener {
-                          prefs.resetDefaults()
-                          Toast.makeText(this@MainActivity, "Varsayılan değerlere (0.30) sıfırlandı.", Toast.LENGTH_SHORT).show()
-                          refreshUi()
-                      }
-                  }
-
-                  val vibBtn = Button(this).apply {
-                      text = "Rastgele Mikro Titreşim Testi"
-                      setOnClickListener {
-                          BreakTimerManager(this@MainActivity, {}, {}, {}).vibrateMicro(false)
-                      }
-                  }
-
-                  val breakTestBtn = Button(this).apply {
-                      text = "20-20-20 Molasını Şimdi Test Et"
-                      setOnClickListener {
-                          if (prefs.serviceRunning) {
-                              startService(Intent(this@MainActivity, EyeOverlayService::class.java).apply {
-                                  action = EyeOverlayService.ACTION_TEST_BREAK
-                              })
-                          } else {
-                              Toast.makeText(this@MainActivity, "Önce korumayı başlatın.", Toast.LENGTH_SHORT).show()
-                          }
-                      }
-                  }
-
-                  val warmSwitch = Switch(this).apply {
-                      text = "Karanlık Odada Sıcak Ekran Filtresi"
+                  // Smart Features Card
+                  val featCard = makeCard(topMarginDp = 12)
+                  val featCol = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+                  featCol.addView(sectionTitle("Akıllı Koruma & Testler"))
+                  val warmSwitch = MaterialSwitch(this).apply {
+                      text = "Karanlık odada sıcak ekran filtresi"
+                      setTextColor(textPrimary)
+                      textSize = 14f
                       isChecked = prefs.warmFilterEnabled
-                      setPadding(0, 24, 0, 24)
+                      setPadding(0, dp(4), 0, dp(8))
                       setOnCheckedChangeListener { _, checked ->
                           prefs.warmFilterEnabled = checked
                           if (prefs.serviceRunning) {
@@ -1022,27 +1105,141 @@ jobs:
                           }
                       }
                   }
+                  val testRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+                  testRow.addView(
+                      makeSmallPill("Titreşim Testi") { BreakTimerManager(this, {}, {}, {}).vibrateMicro(false) },
+                      LinearLayout.LayoutParams(0, dp(44), 1f).apply { marginEnd = dp(6) }
+                  )
+                  testRow.addView(
+                      makeSmallPill("20-20-20 Testi") {
+                          if (prefs.serviceRunning) {
+                              startService(Intent(this, EyeOverlayService::class.java).apply { action = EyeOverlayService.ACTION_TEST_BREAK })
+                          } else {
+                              Toast.makeText(this, "Önce korumayı başlatın.", Toast.LENGTH_SHORT).show()
+                          }
+                      },
+                      LinearLayout.LayoutParams(0, dp(44), 1f).apply { marginStart = dp(6) }
+                  )
+                  featCol.addView(warmSwitch)
+                  featCol.addView(testRow)
+                  featCard.addView(featCol)
+                  root.addView(featCard)
 
-                  root.addView(title)
-                  root.addView(statusText)
-                  root.addView(statsText)
-                  root.addView(toggleBtn)
-                  root.addView(permBtn)
-                  root.addView(overlayBtn)
-                  root.addView(batteryBtn)
-                  root.addView(calibrateBtn)
-                  root.addView(resetBtn)
-                  root.addView(vibBtn)
-                  root.addView(breakTestBtn)
-                  root.addView(warmSwitch)
+                  // Permissions Card
+                  val permCard = makeCard(topMarginDp = 12)
+                  val permCol = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+                  permCol.addView(sectionTitle("Galaxy A34 İzin & Pil Kurulumu"))
+                  permCamBtn = makeSecondaryButton("Kamera & Bildirim İzni") { requestBasePermissions() }
+                  permOvlBtn = makeSecondaryButton("Üstte Göster (Durum Çubuğu) İzni") {
+                      startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:$packageName")))
+                  }
+                  permBatBtn = makeSecondaryButton("Samsung Pil Kısıtlamasını Kaldır") {
+                      val pm = getSystemService(POWER_SERVICE) as PowerManager
+                      if (!pm.isIgnoringBatteryOptimizations(packageName)) {
+                          startActivity(Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, Uri.parse("package:$packageName")))
+                      } else {
+                          Toast.makeText(this, "Pil kısıtlaması zaten kapalı!", Toast.LENGTH_SHORT).show()
+                      }
+                  }
+                  permCol.addView(permCamBtn)
+                  permCol.addView(permOvlBtn)
+                  permCol.addView(permBatBtn)
+                  permCard.addView(permCol)
+                  root.addView(permCard)
 
                   setContentView(scroll)
+              }
+
+              private fun LinearLayout.LayoutParams.marginHorizontal(px: Int) {
+                  marginStart = px
+                  marginEnd = px
+              }
+
+              private fun makeCard(topMarginDp: Int = 0): MaterialCardView =
+                  MaterialCardView(this).apply {
+                      setCardBackgroundColor(cardDark)
+                      radius = dp(20).toFloat()
+                      strokeWidth = dp(1)
+                      strokeColor = strokeDark
+                      cardElevation = 0f
+                      setContentPadding(dp(16), dp(16), dp(16), dp(16))
+                      layoutParams = LinearLayout.LayoutParams(
+                          LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
+                      ).apply { topMargin = dp(topMarginDp) }
+                  }
+
+              private fun sectionTitle(t: String): TextView =
+                  TextView(this).apply {
+                      text = t
+                      textSize = 13f
+                      setTextColor(textMuted)
+                      setTypeface(null, Typeface.BOLD)
+                      setPadding(0, 0, 0, dp(10))
+                  }
+
+              private fun makeMetricTile(label: String, accent: Int): Pair<MaterialCardView, TextView> {
+                  val card = makeCard()
+                  val col = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+                  val valueTv = TextView(this).apply {
+                      text = "-"
+                      textSize = 22f
+                      setTextColor(accent)
+                      setTypeface(null, Typeface.BOLD)
+                  }
+                  val labelTv = TextView(this).apply {
+                      text = label
+                      textSize = 12f
+                      setTextColor(textMuted)
+                      setPadding(0, dp(4), 0, 0)
+                  }
+                  col.addView(valueTv)
+                  col.addView(labelTv)
+                  card.addView(col)
+                  return card to valueTv
+              }
+
+              private fun makeSecondaryButton(label: String, onClick: () -> Unit): MaterialButton =
+                  MaterialButton(this).apply {
+                      text = label
+                      isAllCaps = false
+                      textSize = 13.5f
+                      setTextColor(textPrimary)
+                      backgroundTintList = ColorStateList.valueOf(Color.parseColor("#1E2636"))
+                      cornerRadius = dp(14)
+                      strokeWidth = dp(1)
+                      strokeColor = ColorStateList.valueOf(strokeDark)
+                      layoutParams = LinearLayout.LayoutParams(
+                          LinearLayout.LayoutParams.MATCH_PARENT, dp(46)
+                      ).apply { topMargin = dp(6) }
+                      setOnClickListener { onClick() }
+                  }
+
+              private fun makeSmallPill(label: String, onClick: () -> Unit): MaterialButton =
+                  MaterialButton(this).apply {
+                      text = label
+                      isAllCaps = false
+                      textSize = 12f
+                      setPadding(dp(6), 0, dp(6), 0)
+                      setTextColor(textPrimary)
+                      backgroundTintList = ColorStateList.valueOf(Color.parseColor("#1E2636"))
+                      cornerRadius = dp(12)
+                      setOnClickListener { onClick() }
+                  }
+
+              private fun nudgeOverlay(dx: Int, dy: Int) {
+                  prefs.overlayX = (prefs.overlayX + dx).coerceAtLeast(0)
+                  prefs.overlayY = (prefs.overlayY + dy).coerceAtLeast(0)
+                  if (prefs.serviceRunning) {
+                      startService(Intent(this, EyeOverlayService::class.java).apply { action = EyeOverlayService.ACTION_UPDATE_POS })
+                  } else {
+                      Toast.makeText(this, "Konum kaydedildi (X:${prefs.overlayX}, Y:${prefs.overlayY})", Toast.LENGTH_SHORT).show()
+                  }
               }
 
               override fun onResume() {
                   super.onResume()
                   refreshUi()
-                  uiHandler.postDelayed(uiTicker, 1500L)
+                  uiHandler.postDelayed(uiTicker, 1200L)
               }
 
               override fun onPause() {
@@ -1063,9 +1260,7 @@ jobs:
 
               private fun toggleService() {
                   if (prefs.serviceRunning) {
-                      startService(Intent(this, EyeOverlayService::class.java).apply {
-                          action = EyeOverlayService.ACTION_STOP
-                      })
+                      startService(Intent(this, EyeOverlayService::class.java).apply { action = EyeOverlayService.ACTION_STOP })
                       prefs.serviceRunning = false
                       refreshUi()
                       return
@@ -1142,14 +1337,46 @@ jobs:
               }
 
               private fun refreshUi() {
-                  val camOk = if (hasCamera()) "Tamam" else "Eksik"
-                  val ovlOk = if (Settings.canDrawOverlays(this)) "Tamam" else "Eksik"
-                  val state = if (prefs.serviceRunning) "AKTİF" else "KAPALI"
-                  statusText.text = "Servis: $state | Kamera: $camOk | Overlay: $ovlOk"
-                  val luxStr = if (prefs.lastLux >= 0f) "${prefs.lastLux.toInt()} lux" else "-"
-                  val liveStr = if (prefs.lastFaceRatio > 0f) String.format(Locale.US, "%.2f", prefs.lastFaceRatio) else "Algılanmadı"
-                  val limitStr = String.format(Locale.US, "%.2f", prefs.safeFaceRatio * 1.12f)
-                  statsText.text = "Günlük Karne\n• Yaklaşma Uyarısı: ${prefs.getCloseCount()}\n• Tamamlanan 20-20-20 Molası: ${prefs.getBreakCount()}\n• Güvenli Oran / Eşik: ${String.format(Locale.US, "%.2f", prefs.safeFaceRatio)} / $limitStr\n• Anlık Yüz Oranı: $liveStr\n• Ortam Işığı: $luxStr"
+                  val running = prefs.serviceRunning
+                  statusPill.text = if (running) "● AKTİF" else "● KAPALI"
+                  statusPill.setTextColor(if (running) accentGreen else textMuted)
+                  statusPill.background = GradientDrawable().apply {
+                      cornerRadius = dp(20).toFloat()
+                      setColor(if (running) Color.argb(35, 46, 229, 157) else Color.parseColor("#1E2636"))
+                  }
+
+                  toggleBtn.text = if (running) "Korumayı Durdur" else "Korumayı Başlat"
+                  toggleBtn.backgroundTintList = ColorStateList.valueOf(if (running) accentRed else accentCyan)
+                  toggleBtn.setTextColor(if (running) Color.WHITE else Color.parseColor("#041F1E"))
+
+                  val limit = prefs.safeFaceRatio * 1.14f
+                  val live = prefs.lastFaceRatio
+                  val tooClose = live > limit
+                  liveDistanceLabel.text = when {
+                      !running -> "Canlı Mesafe Takibi • Servis Kapalı"
+                      live <= 0f -> "Canlı Mesafe • Yüz bekleniyor..."
+                      tooClose -> "ÇOK YAKIN! (${String.format(Locale.US, "%.2f", live)} / ${String.format(Locale.US, "%.2f", limit)})"
+                      else -> "Güvenli Mesafe (${String.format(Locale.US, "%.2f", live)} / ${String.format(Locale.US, "%.2f", limit)})"
+                  }
+                  liveDistanceLabel.setTextColor(if (tooClose && running) accentRed else textPrimary)
+                  val progress = if (live > 0f) ((live / (limit * 1.35f)) * 100f).toInt().coerceIn(5, 100) else 0
+                  distanceBar.setProgressCompat(progress, true)
+                  distanceBar.setIndicatorColor(if (tooClose && running) accentRed else accentCyan)
+
+                  valClose.text = prefs.getCloseCount().toString()
+                  valBreaks.text = prefs.getBreakCount().toString()
+                  val lux = prefs.lastLux
+                  valLux.text = if (lux >= 0f) "${lux.toInt()} lux" else "-"
+                  valThreshold.text = "${String.format(Locale.US, "%.2f", prefs.safeFaceRatio)} / ${String.format(Locale.US, "%.2f", limit)}"
+
+                  val camOk = hasCamera()
+                  val ovlOk = Settings.canDrawOverlays(this)
+                  val pm = getSystemService(POWER_SERVICE) as PowerManager
+                  val batOk = pm.isIgnoringBatteryOptimizations(packageName)
+
+                  permCamBtn.text = if (camOk) "✓ Kamera & Bildirim İzni Tamam" else "1. Kamera & Bildirim İzni Ver"
+                  permOvlBtn.text = if (ovlOk) "✓ Üstte Göster İzni Tamam" else "2. Üstte Göster İzni Ver"
+                  permBatBtn.text = if (batOk) "✓ Samsung Pil Kısıtlaması Kapalı" else "3. Samsung Pil Kısıtlamasını Kaldır"
               }
           }
           EOF
