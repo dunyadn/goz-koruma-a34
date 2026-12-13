@@ -66,8 +66,8 @@ jobs:
                   applicationId = "com.gozkoruma.a34"
                   minSdk = 26
                   targetSdk = 34
-                  versionCode = 5
-                  versionName = "3.0"
+                  versionCode = 6
+                  versionName = "3.1"
               }
               buildTypes {
                   release {
@@ -168,19 +168,33 @@ jobs:
           </manifest>
           EOF
 
+          cat << 'EOF' > app/src/main/java/com/gozkoruma/a34/LiveState.kt
+          package com.gozkoruma.a34
+
+          object LiveState {
+              @Volatile var serviceRunning: Boolean = false
+              @Volatile var lastFaceRatio: Float = -1f
+              @Volatile var lastLux: Float = -1f
+              @Volatile var isTooClose: Boolean = false
+
+              fun estimatedDistanceCm(safeFaceRatio: Float): Int? {
+                  val live = lastFaceRatio
+                  if (live <= 0.05f) return null
+                  return (35f * (safeFaceRatio / live)).toInt().coerceIn(10, 80)
+              }
+          }
+          EOF
+
           cat << 'EOF' > app/src/main/java/com/gozkoruma/a34/Prefs.kt
           package com.gozkoruma.a34
 
           import android.content.Context
-          import java.text.SimpleDateFormat
-          import java.util.Date
-          import java.util.Locale
+          import java.time.LocalDate
 
           class Prefs(context: Context) {
               private val sp = context.getSharedPreferences("goz_koruma_prefs", Context.MODE_PRIVATE)
 
-              private fun todayKey(): String =
-                  SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date())
+              private fun todayKey(): String = LocalDate.now().toString()
 
               private fun ensureToday() {
                   val today = todayKey()
@@ -197,13 +211,9 @@ jobs:
                   get() = sp.getFloat("safe_face_ratio", 0.36f).coerceIn(0.18f, 0.55f)
                   set(v) = sp.edit().putFloat("safe_face_ratio", v.coerceIn(0.18f, 0.55f)).apply()
 
-              var lastFaceRatio: Float
-                  get() = sp.getFloat("last_face_ratio", -1f)
-                  set(v) = sp.edit().putFloat("last_face_ratio", v).apply()
-
               var warmFilterEnabled: Boolean
-                  get() = sp.getBoolean("warm_filter", true)
-                  set(v) = sp.edit().putBoolean("warm_filter", v).apply()
+                  get() = sp.getBoolean("warm_filter_v31", false)
+                  set(v) = sp.edit().putBoolean("warm_filter_v31", v).apply()
 
               var edgeGlowEnabled: Boolean
                   get() = sp.getBoolean("edge_glow", true)
@@ -212,20 +222,6 @@ jobs:
               var proximityVibrateEnabled: Boolean
                   get() = sp.getBoolean("proximity_vibrate", true)
                   set(v) = sp.edit().putBoolean("proximity_vibrate", v).apply()
-
-              var serviceRunning: Boolean
-                  get() = sp.getBoolean("service_running", false)
-                  set(v) = sp.edit().putBoolean("service_running", v).apply()
-
-              var lastLux: Float
-                  get() = sp.getFloat("last_lux", -1f)
-                  set(v) = sp.edit().putFloat("last_lux", v).apply()
-
-              fun estimatedDistanceCm(): Int? {
-                  val live = lastFaceRatio
-                  if (live <= 0.05f) return null
-                  return (35f * (safeFaceRatio / live)).toInt().coerceIn(10, 80)
-              }
 
               fun resetDefaults() {
                   sp.edit().putFloat("safe_face_ratio", 0.36f).apply()
@@ -265,21 +261,9 @@ jobs:
           import android.view.View
 
           class DistanceGaugeView(context: Context) : View(context) {
-              var distanceCm: Int? = null
-                  set(value) {
-                      field = value
-                      invalidate()
-                  }
-              var isTooClose: Boolean = false
-                  set(value) {
-                      field = value
-                      invalidate()
-                  }
-              var isRunning: Boolean = false
-                  set(value) {
-                      field = value
-                      invalidate()
-                  }
+              private var distanceCm: Int? = null
+              private var isTooClose: Boolean = false
+              private var isRunning: Boolean = false
 
               private val arcRect = RectF()
               private val trackPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -299,6 +283,14 @@ jobs:
               private val subPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                   typeface = Typeface.create("sans-serif", Typeface.NORMAL)
                   textAlign = Paint.Align.CENTER
+              }
+
+              fun updateState(running: Boolean, tooClose: Boolean, cm: Int?) {
+                  if (isRunning == running && isTooClose == tooClose && distanceCm == cm) return
+                  isRunning = running
+                  isTooClose = tooClose
+                  distanceCm = cm
+                  invalidate()
               }
 
               override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
@@ -368,6 +360,7 @@ jobs:
           import android.os.Build
           import android.os.Handler
           import android.os.Looper
+          import android.os.SystemClock
           import android.os.VibrationEffect
           import android.os.Vibrator
           import android.os.VibratorManager
@@ -380,59 +373,100 @@ jobs:
               private val onBreakFinished: () -> Unit
           ) {
               companion object {
-                  const val WORK_INTERVAL_SEC = 20 * 60
+                  const val WORK_INTERVAL_MS = 20 * 60 * 1000L
+                  const val BLINK_INTERVAL_MS = 4 * 60 * 1000L
                   const val BREAK_DURATION_SEC = 20
-                  const val BLINK_INTERVAL_SEC = 4 * 60
               }
 
               private val handler = Handler(Looper.getMainLooper())
               private var running = false
-              private var activeSeconds = 0
-              private var blinkSeconds = 0
+              private var resumedAtMs = 0L
+              private var activeElapsedMs = 0L
+              private var blinkElapsedMs = 0L
               private var breakSecondsLeft = 0
 
-              private val tickRunnable = object : Runnable {
+              private val workEventRunnable = Runnable {
+                  if (!running || breakSecondsLeft > 0) return@Runnable
+                  val now = SystemClock.elapsedRealtime()
+                  val delta = (now - resumedAtMs).coerceAtLeast(0L)
+                  resumedAtMs = now
+                  activeElapsedMs += delta
+                  blinkElapsedMs += delta
+
+                  if (activeElapsedMs >= WORK_INTERVAL_MS) {
+                      activeElapsedMs = 0L
+                      blinkElapsedMs = 0L
+                      startBreak()
+                      return@Runnable
+                  }
+
+                  if (blinkElapsedMs >= BLINK_INTERVAL_MS) {
+                      blinkElapsedMs = 0L
+                      onBlinkDue()
+                  }
+
+                  scheduleNextWorkEvent()
+              }
+
+              private val breakTickRunnable = object : Runnable {
                   override fun run() {
                       if (!running) return
                       if (breakSecondsLeft > 0) {
                           breakSecondsLeft--
                           if (breakSecondsLeft > 0) {
                               onBreakTick(breakSecondsLeft)
+                              handler.postDelayed(this, 1000L)
                           } else {
                               vibrateMicro(singleSoft = true)
                               onBreakFinished()
-                          }
-                      } else {
-                          activeSeconds++
-                          blinkSeconds++
-                          if (blinkSeconds >= BLINK_INTERVAL_SEC) {
-                              blinkSeconds = 0
-                              onBlinkDue()
-                          }
-                          if (activeSeconds >= WORK_INTERVAL_SEC) {
-                              activeSeconds = 0
-                              startBreak()
+                              resumedAtMs = SystemClock.elapsedRealtime()
+                              scheduleNextWorkEvent()
                           }
                       }
-                      handler.postDelayed(this, 1000L)
                   }
+              }
+
+              private fun scheduleNextWorkEvent() {
+                  handler.removeCallbacks(workEventRunnable)
+                  if (!running || breakSecondsLeft > 0) return
+                  val toBreak = (WORK_INTERVAL_MS - activeElapsedMs).coerceAtLeast(1000L)
+                  val toBlink = (BLINK_INTERVAL_MS - blinkElapsedMs).coerceAtLeast(1000L)
+                  val delay = minOf(toBreak, toBlink)
+                  handler.postDelayed(workEventRunnable, delay)
               }
 
               fun start() {
                   if (running) return
                   running = true
-                  handler.postDelayed(tickRunnable, 1000L)
+                  resumedAtMs = SystemClock.elapsedRealtime()
+                  if (breakSecondsLeft > 0) {
+                      handler.postDelayed(breakTickRunnable, 1000L)
+                  } else {
+                      scheduleNextWorkEvent()
+                  }
               }
 
               fun pause() {
+                  if (!running) return
+                  if (breakSecondsLeft == 0) {
+                      val delta = (SystemClock.elapsedRealtime() - resumedAtMs).coerceAtLeast(0L)
+                      activeElapsedMs += delta
+                      blinkElapsedMs += delta
+                  }
                   running = false
-                  handler.removeCallbacks(tickRunnable)
+                  handler.removeCallbacks(workEventRunnable)
+                  handler.removeCallbacks(breakTickRunnable)
               }
 
               fun startBreak() {
+                  handler.removeCallbacks(workEventRunnable)
+                  handler.removeCallbacks(breakTickRunnable)
                   breakSecondsLeft = BREAK_DURATION_SEC
                   vibrateMicro(singleSoft = false)
                   onBreakTick(breakSecondsLeft)
+                  if (running) {
+                      handler.postDelayed(breakTickRunnable, 1000L)
+                  }
               }
 
               private fun getVibrator(): Vibrator {
@@ -448,7 +482,7 @@ jobs:
               fun vibrateProximityRandom(): Int {
                   val vibrator = getVibrator()
                   if (!vibrator.hasVibrator()) return 0
-                  val taps = Random.nextInt(1, 6) // 1..5 random taps
+                  val taps = Random.nextInt(1, 6)
                   val timings = LongArray(taps * 2)
                   val amps = IntArray(taps * 2)
                   for (i in 0 until taps) {
@@ -490,33 +524,44 @@ jobs:
           import android.hardware.SensorEvent
           import android.hardware.SensorEventListener
           import android.hardware.SensorManager
+          import android.os.SystemClock
 
           class AmbientLightMonitor(
               context: Context,
-              private val onLightChanged: (lux: Float, isDark: Boolean) -> Unit
+              private val onLightChanged: (lux: Float, isDark: Boolean, darkStateChanged: Boolean) -> Unit
           ) : SensorEventListener {
               private val sensorManager = context.getSystemService(Context.SENSOR_SERVICE) as SensorManager
               private val lightSensor = sensorManager.getDefaultSensor(Sensor.TYPE_LIGHT)
+              private var registered = false
               private var currentlyDark = false
+              private var lastEmitMs = 0L
               var lastLux: Float = 50f
                   private set
 
               fun start() {
+                  if (registered) return
                   lightSensor?.let {
-                      sensorManager.registerListener(this, it, SensorManager.SENSOR_DELAY_NORMAL)
+                      sensorManager.registerListener(this, it, SensorManager.SENSOR_DELAY_NORMAL, 2_000_000)
+                      registered = true
                   }
               }
 
               fun stop() {
+                  if (!registered) return
                   sensorManager.unregisterListener(this)
+                  registered = false
               }
 
               override fun onSensorChanged(event: SensorEvent) {
                   val lux = event.values.firstOrNull() ?: return
                   lastLux = lux
                   val newDark = if (currentlyDark) lux < 18f else lux < 8f
+                  val darkChanged = newDark != currentlyDark
+                  val now = SystemClock.elapsedRealtime()
+                  if (!darkChanged && now - lastEmitMs < 2500L) return
                   currentlyDark = newDark
-                  onLightChanged(lux, currentlyDark)
+                  lastEmitMs = now
+                  onLightChanged(lux, currentlyDark, darkChanged)
               }
 
               override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) = Unit
@@ -527,7 +572,13 @@ jobs:
           package com.gozkoruma.a34
 
           import android.content.Context
+          import android.hardware.camera2.CaptureRequest
+          import android.os.Handler
+          import android.os.Looper
+          import android.util.Range
           import android.util.Size
+          import androidx.camera.camera2.interop.Camera2Interop
+          import androidx.camera.camera2.interop.ExperimentalCamera2Interop
           import androidx.camera.core.CameraSelector
           import androidx.camera.core.ExperimentalGetImage
           import androidx.camera.core.ImageAnalysis
@@ -538,13 +589,25 @@ jobs:
           import com.google.mlkit.vision.face.FaceDetection
           import com.google.mlkit.vision.face.FaceDetectorOptions
           import java.util.concurrent.Executors
+          import java.util.concurrent.atomic.AtomicBoolean
 
           class DistanceDetector(
               private val context: Context,
               private val lifecycleOwner: LifecycleOwner,
-              private val intervalMs: Long = 1500L,
+              private val continuousMode: Boolean = false,
+              private val continuousIntervalMs: Long = 350L,
+              private val getCloseThreshold: () -> Float = { 0.41f },
               private val onFaceRatio: (Float?) -> Unit
           ) {
+              companion object {
+                  private const val PULSE_SAFE_DELAY_MS = 5000L
+                  private const val PULSE_ALERT_DELAY_MS = 1800L
+                  private const val PULSE_NO_FACE_DELAY_MS = 6000L
+                  private const val PULSE_TIMEOUT_MS = 1500L
+                  private const val CONFIRM_FRAME_GAP_MS = 220L
+              }
+
+              private val mainHandler = Handler(Looper.getMainLooper())
               private val executor = Executors.newSingleThreadExecutor()
               private val detector = FaceDetection.getClient(
                   FaceDetectorOptions.Builder()
@@ -552,63 +615,193 @@ jobs:
                       .setMinFaceSize(0.10f)
                       .build()
               )
+
               private var cameraProvider: ProcessCameraProvider? = null
+              private var isRunning = false
+              private var isBurstOpen = false
               private var lastCheckMs = 0L
+              private var burstCloseConfirmNeeded = false
+              private val processingFrame = AtomicBoolean(false)
+
+              private val nextPulseRunnable = Runnable {
+                  if (isRunning && !continuousMode) {
+                      openPulseBurst()
+                  }
+              }
+
+              private val burstTimeoutRunnable = Runnable {
+                  if (isBurstOpen && !continuousMode) {
+                      closeBurstAndSchedule(PULSE_NO_FACE_DELAY_MS, reportNull = true)
+                  }
+              }
+
+              fun start() {
+                  if (isRunning) return
+                  isRunning = true
+                  if (cameraProvider != null) {
+                      beginMode()
+                  } else {
+                      val future = ProcessCameraProvider.getInstance(context)
+                      future.addListener({
+                          try {
+                              cameraProvider = future.get()
+                              if (isRunning) beginMode()
+                          } catch (_: Exception) {
+                              onFaceRatio(null)
+                          }
+                      }, ContextCompat.getMainExecutor(context))
+                  }
+              }
+
+              private fun beginMode() {
+                  if (continuousMode) {
+                      bindContinuousCamera()
+                  } else {
+                      openPulseBurst()
+                  }
+              }
+
+              @androidx.annotation.OptIn(ExperimentalGetImage::class, ExperimentalCamera2Interop::class)
+              private fun buildAnalysis(): ImageAnalysis {
+                  val builder = ImageAnalysis.Builder()
+                      .setTargetResolution(Size(320, 240))
+                      .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
+                  try {
+                      Camera2Interop.Extender(builder)
+                          .setCaptureRequestOption(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, Range(15, 15))
+                  } catch (_: Exception) {
+                  }
+                  return builder.build()
+              }
 
               @androidx.annotation.OptIn(ExperimentalGetImage::class)
-              fun start() {
-                  val future = ProcessCameraProvider.getInstance(context)
-                  future.addListener({
-                      try {
-                          val provider = future.get()
-                          cameraProvider = provider
-                          val analysis = ImageAnalysis.Builder()
-                              .setTargetResolution(Size(640, 480))
-                              .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
-                              .build()
-
-                          analysis.setAnalyzer(executor) { imageProxy ->
-                              val now = System.currentTimeMillis()
-                              if (now - lastCheckMs < intervalMs) {
-                                  imageProxy.close()
-                                  return@setAnalyzer
-                              }
-                              lastCheckMs = now
-                              val mediaImage = imageProxy.image
-                              if (mediaImage == null) {
-                                  imageProxy.close()
-                                  return@setAnalyzer
-                              }
-                              val rotation = imageProxy.imageInfo.rotationDegrees
-                              val frameW = if (rotation == 90 || rotation == 270) imageProxy.height else imageProxy.width
-                              val input = InputImage.fromMediaImage(mediaImage, rotation)
-                              detector.process(input)
-                                  .addOnSuccessListener { faces ->
-                                      val biggest = faces.maxByOrNull { it.boundingBox.width() }
-                                      val ratio = biggest?.let { it.boundingBox.width().toFloat() / frameW.toFloat() }
-                                      onFaceRatio(ratio)
-                                  }
-                                  .addOnFailureListener {
-                                      onFaceRatio(null)
-                                  }
-                                  .addOnCompleteListener {
-                                      imageProxy.close()
-                                  }
+              private fun bindContinuousCamera() {
+                  val provider = cameraProvider ?: return
+                  try {
+                      val analysis = buildAnalysis()
+                      analysis.setAnalyzer(executor) { imageProxy ->
+                          val now = System.currentTimeMillis()
+                          if (now - lastCheckMs < continuousIntervalMs || !processingFrame.compareAndSet(false, true)) {
+                              imageProxy.close()
+                              return@setAnalyzer
                           }
-
-                          provider.unbindAll()
-                          provider.bindToLifecycle(
-                              lifecycleOwner,
-                              CameraSelector.DEFAULT_FRONT_CAMERA,
-                              analysis
-                          )
-                      } catch (_: Exception) {
-                          onFaceRatio(null)
+                          lastCheckMs = now
+                          val mediaImage = imageProxy.image
+                          if (mediaImage == null) {
+                              processingFrame.set(false)
+                              imageProxy.close()
+                              return@setAnalyzer
+                          }
+                          val rotation = imageProxy.imageInfo.rotationDegrees
+                          val frameW = if (rotation == 90 || rotation == 270) imageProxy.height else imageProxy.width
+                          val input = InputImage.fromMediaImage(mediaImage, rotation)
+                          detector.process(input)
+                              .addOnSuccessListener { faces ->
+                                  val biggest = faces.maxByOrNull { it.boundingBox.width() }
+                                  val ratio = biggest?.let { it.boundingBox.width().toFloat() / frameW.toFloat() }
+                                  onFaceRatio(ratio)
+                              }
+                              .addOnFailureListener { onFaceRatio(null) }
+                              .addOnCompleteListener {
+                                  processingFrame.set(false)
+                                  imageProxy.close()
+                              }
                       }
-                  }, ContextCompat.getMainExecutor(context))
+                      provider.unbindAll()
+                      provider.bindToLifecycle(lifecycleOwner, CameraSelector.DEFAULT_FRONT_CAMERA, analysis)
+                  } catch (_: Exception) {
+                      onFaceRatio(null)
+                  }
+              }
+
+              @androidx.annotation.OptIn(ExperimentalGetImage::class)
+              private fun openPulseBurst() {
+                  if (!isRunning || isBurstOpen) return
+                  val provider = cameraProvider ?: return
+                  isBurstOpen = true
+                  burstCloseConfirmNeeded = false
+                  lastCheckMs = 0L
+                  processingFrame.set(false)
+
+                  mainHandler.removeCallbacks(burstTimeoutRunnable)
+                  mainHandler.postDelayed(burstTimeoutRunnable, PULSE_TIMEOUT_MS)
+
+                  try {
+                      val analysis = buildAnalysis()
+                      analysis.setAnalyzer(executor) { imageProxy ->
+                          if (!isRunning || !isBurstOpen) {
+                              imageProxy.close()
+                              return@setAnalyzer
+                          }
+                          val now = System.currentTimeMillis()
+                          if (burstCloseConfirmNeeded && now - lastCheckMs < CONFIRM_FRAME_GAP_MS) {
+                              imageProxy.close()
+                              return@setAnalyzer
+                          }
+                          if (!processingFrame.compareAndSet(false, true)) {
+                              imageProxy.close()
+                              return@setAnalyzer
+                          }
+                          lastCheckMs = now
+                          val mediaImage = imageProxy.image
+                          if (mediaImage == null) {
+                              processingFrame.set(false)
+                              imageProxy.close()
+                              return@setAnalyzer
+                          }
+                          val rotation = imageProxy.imageInfo.rotationDegrees
+                          val frameW = if (rotation == 90 || rotation == 270) imageProxy.height else imageProxy.width
+                          val input = InputImage.fromMediaImage(mediaImage, rotation)
+                          detector.process(input)
+                              .addOnSuccessListener { faces ->
+                                  val biggest = faces.maxByOrNull { it.boundingBox.width() }
+                                  val ratio = biggest?.let { it.boundingBox.width().toFloat() / frameW.toFloat() }
+                                  if (ratio != null) {
+                                      onFaceRatio(ratio)
+                                      val isClose = ratio > getCloseThreshold()
+                                      if (isClose && !burstCloseConfirmNeeded) {
+                                          burstCloseConfirmNeeded = true
+                                      } else {
+                                          val nextDelay = if (isClose) PULSE_ALERT_DELAY_MS else PULSE_SAFE_DELAY_MS
+                                          mainHandler.post { closeBurstAndSchedule(nextDelay, reportNull = false) }
+                                      }
+                                  }
+                              }
+                              .addOnCompleteListener {
+                                  processingFrame.set(false)
+                                  imageProxy.close()
+                              }
+                      }
+                      provider.unbindAll()
+                      provider.bindToLifecycle(lifecycleOwner, CameraSelector.DEFAULT_FRONT_CAMERA, analysis)
+                  } catch (_: Exception) {
+                      closeBurstAndSchedule(PULSE_NO_FACE_DELAY_MS, reportNull = true)
+                  }
+              }
+
+              private fun closeBurstAndSchedule(nextDelayMs: Long, reportNull: Boolean) {
+                  mainHandler.removeCallbacks(burstTimeoutRunnable)
+                  if (isBurstOpen) {
+                      isBurstOpen = false
+                      try {
+                          cameraProvider?.unbindAll()
+                      } catch (_: Exception) {
+                      }
+                  }
+                  if (reportNull) {
+                      onFaceRatio(null)
+                  }
+                  if (isRunning && !continuousMode) {
+                      mainHandler.removeCallbacks(nextPulseRunnable)
+                      mainHandler.postDelayed(nextPulseRunnable, nextDelayMs)
+                  }
               }
 
               fun stop() {
+                  isRunning = false
+                  isBurstOpen = false
+                  mainHandler.removeCallbacks(nextPulseRunnable)
+                  mainHandler.removeCallbacks(burstTimeoutRunnable)
                   try {
                       cameraProvider?.unbindAll()
                   } catch (_: Exception) {
@@ -626,6 +819,7 @@ jobs:
           cat << 'EOF' > app/src/main/java/com/gozkoruma/a34/EyeOverlayService.kt
           package com.gozkoruma.a34
 
+          import android.app.KeyguardManager
           import android.app.Notification
           import android.app.NotificationChannel
           import android.app.NotificationManager
@@ -672,6 +866,7 @@ jobs:
               private lateinit var prefs: Prefs
               private lateinit var wm: WindowManager
               private lateinit var nm: NotificationManager
+              private lateinit var km: KeyguardManager
               private val mainHandler = Handler(Looper.getMainLooper())
               private var warmOverlay: View? = null
               private var topEdgeAlertOverlay: View? = null
@@ -679,27 +874,48 @@ jobs:
               private lateinit var breakManager: BreakTimerManager
               private lateinit var lightMonitor: AmbientLightMonitor
 
+              private var isMonitoringActive = false
               private var consecutiveClose = 0
               private var isCurrentlyTooClose = false
               private var isDarkRoom = false
               private var inBreak = false
               private var lastProximityVibrateMs = 0L
 
+              private val iconSafe: IconCompat by lazy { renderEyeIcon(IconMode.SAFE) }
+              private val iconCloseAlert: IconCompat by lazy { renderEyeIcon(IconMode.CLOSE_ALERT) }
+              private val iconBlink: IconCompat by lazy { renderEyeIcon(IconMode.BLINK) }
+              private val openPendingIntent: PendingIntent by lazy {
+                  PendingIntent.getActivity(this, 0, Intent(this, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE)
+              }
+
               private val screenReceiver = object : BroadcastReceiver() {
                   override fun onReceive(context: Context?, intent: Intent?) {
                       when (intent?.action) {
-                          Intent.ACTION_SCREEN_OFF -> {
-                              detector?.stop()
-                              breakManager.pause()
-                              lightMonitor.stop()
-                          }
-                          Intent.ACTION_USER_PRESENT, Intent.ACTION_SCREEN_ON -> {
-                              detector?.start()
-                              breakManager.start()
-                              lightMonitor.start()
+                          Intent.ACTION_SCREEN_OFF -> pauseMonitoring()
+                          Intent.ACTION_USER_PRESENT -> resumeMonitoring()
+                          Intent.ACTION_SCREEN_ON -> {
+                              if (!km.isKeyguardLocked) {
+                                  resumeMonitoring()
+                              }
                           }
                       }
                   }
+              }
+
+              private fun resumeMonitoring() {
+                  if (isMonitoringActive) return
+                  isMonitoringActive = true
+                  detector?.start()
+                  breakManager.start()
+                  lightMonitor.start()
+              }
+
+              private fun pauseMonitoring() {
+                  if (!isMonitoringActive) return
+                  isMonitoringActive = false
+                  detector?.stop()
+                  breakManager.pause()
+                  lightMonitor.stop()
               }
 
               override fun onCreate() {
@@ -707,6 +923,7 @@ jobs:
                   prefs = Prefs(this)
                   wm = getSystemService(Context.WINDOW_SERVICE) as WindowManager
                   nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+                  km = getSystemService(Context.KEYGUARD_SERVICE) as KeyguardManager
 
                   createChannel()
                   val notif = buildNotification("Güvenli mesafe aktif", IconMode.SAFE, null)
@@ -740,18 +957,23 @@ jobs:
                           nm.notify(NOTIF_ID, buildNotification(msg, mode, null))
                       }
                   )
-                  breakManager.start()
 
-                  lightMonitor = AmbientLightMonitor(this) { lux, dark ->
-                      prefs.lastLux = lux
+                  lightMonitor = AmbientLightMonitor(this) { lux, dark, darkChanged ->
+                      LiveState.lastLux = lux
                       isDarkRoom = dark
-                      updateWarmOverlay()
+                      if (darkChanged) {
+                          updateWarmOverlay()
+                      }
                   }
-                  lightMonitor.start()
 
-                  detector = DistanceDetector(this, this, 1500L) { ratio ->
+                  detector = DistanceDetector(
+                      context = this,
+                      lifecycleOwner = this,
+                      continuousMode = false,
+                      getCloseThreshold = { prefs.safeFaceRatio * 1.14f }
+                  ) { ratio ->
                       if (ratio != null) {
-                          prefs.lastFaceRatio = ratio
+                          LiveState.lastFaceRatio = ratio
                       }
                       if (inBreak) return@DistanceDetector
 
@@ -760,13 +982,14 @@ jobs:
                           consecutiveClose++
                           if (consecutiveClose >= 2 && !isCurrentlyTooClose) {
                               isCurrentlyTooClose = true
+                              LiveState.isTooClose = true
                               prefs.incrementCloseCount()
                               val now = System.currentTimeMillis()
                               if (prefs.proximityVibrateEnabled && now - lastProximityVibrateMs > 6000L) {
                                   lastProximityVibrateMs = now
                                   breakManager.vibrateProximityRandom()
                               }
-                              val cm = prefs.estimatedDistanceCm()
+                              val cm = LiveState.estimatedDistanceCm(prefs.safeFaceRatio)
                               val cmTxt = if (cm != null) " (~$cm cm)" else ""
                               nm.notify(NOTIF_ID, buildNotification("Çok yakın$cmTxt — telefonu uzaklaştırın", IconMode.CLOSE_ALERT, null))
                               updateTopEdgeAlert()
@@ -775,12 +998,12 @@ jobs:
                           consecutiveClose = 0
                           if (isCurrentlyTooClose) {
                               isCurrentlyTooClose = false
+                              LiveState.isTooClose = false
                               nm.notify(NOTIF_ID, buildNotification("Güvenli mesafe aktif", IconMode.SAFE, null))
                               updateTopEdgeAlert()
                           }
                       }
                   }
-                  detector?.start()
 
                   val filter = IntentFilter().apply {
                       addAction(Intent.ACTION_SCREEN_OFF)
@@ -788,7 +1011,8 @@ jobs:
                       addAction(Intent.ACTION_USER_PRESENT)
                   }
                   ContextCompat.registerReceiver(this, screenReceiver, filter, ContextCompat.RECEIVER_NOT_EXPORTED)
-                  prefs.serviceRunning = true
+                  LiveState.serviceRunning = true
+                  resumeMonitoring()
               }
 
               override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -877,23 +1101,25 @@ jobs:
                   }
               }
 
-              private fun createStatusBarIcon(mode: IconMode, breakSec: Int?): IconCompat {
+              private fun renderCountdownIcon(breakSec: Int): IconCompat {
                   val size = 64
                   val bmp = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
                   val canvas = Canvas(bmp)
-
-                  if (breakSec != null) {
-                      val tp = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                          color = Color.WHITE
-                          textAlign = Paint.Align.CENTER
-                          textSize = 44f
-                          typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
-                      }
-                      val fm = tp.fontMetrics
-                      canvas.drawText(breakSec.toString(), size / 2f, size / 2f - (fm.ascent + fm.descent) / 2f, tp)
-                      return IconCompat.createWithBitmap(bmp)
+                  val tp = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                      color = Color.WHITE
+                      textAlign = Paint.Align.CENTER
+                      textSize = 44f
+                      typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
                   }
+                  val fm = tp.fontMetrics
+                  canvas.drawText(breakSec.toString(), size / 2f, size / 2f - (fm.ascent + fm.descent) / 2f, tp)
+                  return IconCompat.createWithBitmap(bmp)
+              }
 
+              private fun renderEyeIcon(mode: IconMode): IconCompat {
+                  val size = 64
+                  val bmp = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
+                  val canvas = Canvas(bmp)
                   val stroke = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                       color = Color.WHITE
                       style = Paint.Style.STROKE
@@ -904,7 +1130,6 @@ jobs:
                       color = Color.WHITE
                       style = Paint.Style.FILL
                   }
-
                   when (mode) {
                       IconMode.SAFE -> {
                           val p = Path().apply {
@@ -924,7 +1149,6 @@ jobs:
                           canvas.drawPath(p, stroke)
                       }
                       IconMode.CLOSE_ALERT -> {
-                          // Bold solid filled eye silhouette with crisp cutout iris (visually unmistakable from outline eye!)
                           val p = Path().apply {
                               moveTo(4f, 32f)
                               quadTo(32f, 6f, 60f, 32f)
@@ -943,6 +1167,15 @@ jobs:
                   return IconCompat.createWithBitmap(bmp)
               }
 
+              private fun getStatusBarIcon(mode: IconMode, breakSec: Int?): IconCompat {
+                  if (breakSec != null) return renderCountdownIcon(breakSec)
+                  return when (mode) {
+                      IconMode.SAFE -> iconSafe
+                      IconMode.CLOSE_ALERT -> iconCloseAlert
+                      IconMode.BLINK -> iconBlink
+                  }
+              }
+
               private fun createChannel() {
                   val ch = NotificationChannel(CHANNEL_ID, "Durum Çubuğu Göz İkonu", NotificationManager.IMPORTANCE_LOW)
                   ch.setShowBadge(false)
@@ -950,14 +1183,11 @@ jobs:
               }
 
               private fun buildNotification(text: String, mode: IconMode, breakSec: Int?): Notification {
-                  val openIntent = PendingIntent.getActivity(
-                      this, 0, Intent(this, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE
-                  )
                   val isAlert = mode == IconMode.CLOSE_ALERT
                   return NotificationCompat.Builder(this, CHANNEL_ID)
                       .setContentTitle(if (isAlert) "Çok Yakın — Göz Koruması" else "Göz Koruma A34")
                       .setContentText(text)
-                      .setSmallIcon(createStatusBarIcon(mode, breakSec))
+                      .setSmallIcon(getStatusBarIcon(mode, breakSec))
                       .setColor(if (isAlert) Color.parseColor("#E5484D") else Color.parseColor("#3E8BFF"))
                       .setColorized(isAlert)
                       .setCategory(NotificationCompat.CATEGORY_SERVICE)
@@ -965,16 +1195,16 @@ jobs:
                       .setForegroundServiceBehavior(NotificationCompat.FOREGROUND_SERVICE_IMMEDIATE)
                       .setWhen(System.currentTimeMillis())
                       .setOnlyAlertOnce(true)
-                      .setContentIntent(openIntent)
+                      .setContentIntent(openPendingIntent)
                       .setOngoing(true)
                       .build()
               }
 
               override fun onDestroy() {
-                  prefs.serviceRunning = false
+                  LiveState.serviceRunning = false
+                  LiveState.isTooClose = false
                   try { unregisterReceiver(screenReceiver) } catch (_: Exception) {}
-                  breakManager.pause()
-                  lightMonitor.stop()
+                  pauseMonitoring()
                   detector?.release()
                   warmOverlay?.let { try { wm.removeView(it) } catch (_: Exception) {} }
                   topEdgeAlertOverlay?.let { try { wm.removeView(it) } catch (_: Exception) {} }
@@ -1019,6 +1249,7 @@ jobs:
           class MainActivity : AppCompatActivity() {
               private lateinit var prefs: Prefs
               private lateinit var statusChip: TextView
+              private lateinit var statusChipBg: GradientDrawable
               private lateinit var gaugeView: DistanceGaugeView
               private lateinit var toggleBtn: MaterialButton
               private lateinit var calibrateBtn: MaterialButton
@@ -1032,7 +1263,6 @@ jobs:
               private var calDetector: DistanceDetector? = null
               private val uiHandler = Handler(Looper.getMainLooper())
 
-              // Samsung One UI 7 AMOLED Dark Palette
               private val bgBlack = Color.parseColor("#000000")
               private val surfaceCard = Color.parseColor("#17171A")
               private val surfaceTonal = Color.parseColor("#26262B")
@@ -1040,19 +1270,23 @@ jobs:
               private val oneUiBlue = Color.parseColor("#3E8BFF")
               private val oneUiRed = Color.parseColor("#E5484D")
               private val oneUiGreen = Color.parseColor("#34C759")
+              private val oneUiGreenBg = Color.parseColor("#16291D")
               private val textPrimary = Color.parseColor("#FAFAFA")
               private val textSecondary = Color.parseColor("#8E8E93")
 
               private val uiTicker = object : Runnable {
                   override fun run() {
-                      refreshUi()
+                      refreshLiveUi()
                       uiHandler.postDelayed(this, 1000L)
                   }
               }
 
               private val permLauncher = registerForActivityResult(
                   ActivityResultContracts.RequestMultiplePermissions()
-              ) { refreshUi() }
+              ) {
+                  refreshPermissions()
+                  refreshLiveUi()
+              }
 
               private fun dp(v: Int): Int = (v * resources.displayMetrics.density).toInt()
 
@@ -1069,7 +1303,6 @@ jobs:
                   }
                   scroll.addView(root)
 
-                  // 1. One UI Top Header
                   val header = LinearLayout(this).apply {
                       orientation = LinearLayout.HORIZONTAL
                       gravity = Gravity.CENTER_VERTICAL
@@ -1082,15 +1315,19 @@ jobs:
                       typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
                       layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
                   })
+                  statusChipBg = GradientDrawable().apply {
+                      cornerRadius = dp(16).toFloat()
+                      setColor(surfaceTonal)
+                  }
                   statusChip = TextView(this).apply {
                       textSize = 12.5f
                       typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
                       setPadding(dp(12), dp(5), dp(12), dp(5))
+                      background = statusChipBg
                   }
                   header.addView(statusChip)
                   root.addView(header)
 
-                  // 2. Hero One UI Semi-Circle Distance Card
                   val heroCard = makeOneUiCard()
                   val heroCol = LinearLayout(this).apply {
                       orientation = LinearLayout.VERTICAL
@@ -1119,7 +1356,6 @@ jobs:
                   heroCard.addView(heroCol)
                   root.addView(heroCard)
 
-                  // 3. One UI 3-Tile Row (Digital Wellbeing category style, crisp VectorDrawables, zero emojis)
                   val statRow = LinearLayout(this).apply {
                       orientation = LinearLayout.HORIZONTAL
                       layoutParams = LinearLayout.LayoutParams(
@@ -1127,7 +1363,7 @@ jobs:
                       ).apply { topMargin = dp(12) }
                   }
                   val (t1, v1) = makeCategoryTile(R.drawable.ic_vec_eye, "Yaklaşma", Color.parseColor("#2B191B"))
-                  val (t2, v2) = makeCategoryTile(R.drawable.ic_vec_timer, "Mola", Color.parseColor("#16291D"))
+                  val (t2, v2) = makeCategoryTile(R.drawable.ic_vec_timer, "Mola", oneUiGreenBg)
                   val (t3, v3) = makeCategoryTile(R.drawable.ic_vec_light, "Işık", Color.parseColor("#2C2415"))
                   valClose = v1
                   valBreaks = v2
@@ -1139,11 +1375,9 @@ jobs:
                   statRow.addView(t3, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { marginStart = dp(5) })
                   root.addView(statRow)
 
-                  // 4. One UI Grouped Settings Card
                   val settingsCard = makeOneUiCard(topMarginDp = 12)
                   val settingsCol = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
 
-                  // Row: Calibration
                   val calHeader = LinearLayout(this).apply {
                       orientation = LinearLayout.HORIZONTAL
                       gravity = Gravity.CENTER_VERTICAL
@@ -1164,7 +1398,7 @@ jobs:
                       setOnClickListener {
                           prefs.resetDefaults()
                           Toast.makeText(this@MainActivity, "Varsayılan mesafeye sıfırlandı.", Toast.LENGTH_SHORT).show()
-                          refreshUi()
+                          refreshLiveUi()
                       }
                   })
                   calibrateBtn = makeTonalPill("5 sn güvenli mesafe kalibrasyonu (~35 cm)") { startCalibration() }
@@ -1172,7 +1406,6 @@ jobs:
                   settingsCol.addView(calibrateBtn)
                   settingsCol.addView(makeHairline())
 
-                  // Switches
                   settingsCol.addView(makeOneUiSwitch("Yaklaşma titreşimi", "Yaklaşınca 1–5 arası rastgele mikro tık", prefs.proximityVibrateEnabled) {
                       prefs.proximityVibrateEnabled = it
                   })
@@ -1180,21 +1413,20 @@ jobs:
 
                   settingsCol.addView(makeOneUiSwitch("Üst kenar kırmızı şerit", "Yaklaşınca ekranın en üstünde ince kırmızı uyarı", prefs.edgeGlowEnabled) {
                       prefs.edgeGlowEnabled = it
-                      if (prefs.serviceRunning) {
+                      if (LiveState.serviceRunning) {
                           startService(Intent(this, EyeOverlayService::class.java).apply { action = EyeOverlayService.ACTION_UPDATE_FILTER })
                       }
                   })
                   settingsCol.addView(makeHairline())
 
-                  settingsCol.addView(makeOneUiSwitch("Sıcak gece filtresi", "Karanlık odada ekranı yumuşatır", prefs.warmFilterEnabled) {
+                  settingsCol.addView(makeOneUiSwitch("Sıcak gece filtresi", "Karanlık odada ekranı yumuşatır (isteğe bağlı)", prefs.warmFilterEnabled) {
                       prefs.warmFilterEnabled = it
-                      if (prefs.serviceRunning) {
+                      if (LiveState.serviceRunning) {
                           startService(Intent(this, EyeOverlayService::class.java).apply { action = EyeOverlayService.ACTION_UPDATE_FILTER })
                       }
                   })
                   settingsCol.addView(makeHairline())
 
-                  // Test buttons row
                   val testRow = LinearLayout(this).apply {
                       orientation = LinearLayout.HORIZONTAL
                       setPadding(0, dp(8), 0, 0)
@@ -1208,7 +1440,7 @@ jobs:
                   )
                   testRow.addView(
                       makeTonalPill("20-20-20 testi") {
-                          if (prefs.serviceRunning) {
+                          if (LiveState.serviceRunning) {
                               startService(Intent(this, EyeOverlayService::class.java).apply { action = EyeOverlayService.ACTION_TEST_BREAK })
                           } else {
                               Toast.makeText(this, "Önce korumayı başlatın.", Toast.LENGTH_SHORT).show()
@@ -1220,7 +1452,6 @@ jobs:
                   settingsCard.addView(settingsCol)
                   root.addView(settingsCard)
 
-                  // 5. Permissions Card (auto-hides completely when all permissions granted)
                   permCard = makeOneUiCard(topMarginDp = 12)
                   val permCol = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
                   permCol.addView(TextView(this).apply {
@@ -1357,7 +1588,8 @@ jobs:
 
               override fun onResume() {
                   super.onResume()
-                  refreshUi()
+                  refreshPermissions()
+                  refreshLiveUi()
                   uiHandler.postDelayed(uiTicker, 1000L)
               }
 
@@ -1378,10 +1610,10 @@ jobs:
               }
 
               private fun toggleService() {
-                  if (prefs.serviceRunning) {
+                  if (LiveState.serviceRunning) {
                       startService(Intent(this, EyeOverlayService::class.java).apply { action = EyeOverlayService.ACTION_STOP })
-                      prefs.serviceRunning = false
-                      refreshUi()
+                      LiveState.serviceRunning = false
+                      refreshLiveUi()
                       return
                   }
                   if (!hasCamera()) {
@@ -1390,8 +1622,8 @@ jobs:
                       return
                   }
                   ContextCompat.startForegroundService(this, Intent(this, EyeOverlayService::class.java))
-                  prefs.serviceRunning = true
-                  refreshUi()
+                  LiveState.serviceRunning = true
+                  refreshLiveUi()
               }
 
               private fun startCalibration() {
@@ -1399,18 +1631,23 @@ jobs:
                       Toast.makeText(this, "Kalibrasyon için önce kamera izni verin.", Toast.LENGTH_SHORT).show()
                       return
                   }
-                  val wasRunning = prefs.serviceRunning
+                  val wasRunning = LiveState.serviceRunning
                   calibrateBtn.isEnabled = false
                   if (wasRunning) {
                       startService(Intent(this, EyeOverlayService::class.java).apply { action = EyeOverlayService.ACTION_STOP })
-                      prefs.serviceRunning = false
+                      LiveState.serviceRunning = false
                   }
 
                   uiHandler.postDelayed({
                       val samples = mutableListOf<Float>()
-                      calDetector = DistanceDetector(this, this, 350L) { ratio ->
+                      calDetector = DistanceDetector(
+                          context = this,
+                          lifecycleOwner = this,
+                          continuousMode = true,
+                          continuousIntervalMs = 350L
+                      ) { ratio ->
                           if (ratio != null) {
-                              prefs.lastFaceRatio = ratio
+                              LiveState.lastFaceRatio = ratio
                               synchronized(samples) { samples.add(ratio) }
                           }
                       }
@@ -1439,33 +1676,39 @@ jobs:
                               if (wasRunning) {
                                   uiHandler.postDelayed({
                                       ContextCompat.startForegroundService(this@MainActivity, Intent(this@MainActivity, EyeOverlayService::class.java))
-                                      prefs.serviceRunning = true
-                                      refreshUi()
+                                      LiveState.serviceRunning = true
+                                      refreshLiveUi()
                                   }, 350L)
                               } else {
-                                  refreshUi()
+                                  refreshLiveUi()
                               }
                           }
                       }.start()
                   }, if (wasRunning) 450L else 50L)
               }
 
-              private fun refreshUi() {
-                  val running = prefs.serviceRunning
-                  val limit = prefs.safeFaceRatio * 1.14f
-                  val live = prefs.lastFaceRatio
-                  val tooClose = running && live > limit
+              private fun refreshPermissions() {
+                  val camOk = hasCamera()
+                  val ovlOk = Settings.canDrawOverlays(this)
+                  val pm = getSystemService(POWER_SERVICE) as PowerManager
+                  val batOk = pm.isIgnoringBatteryOptimizations(packageName)
+
+                  permCamBtn.visibility = if (camOk) View.GONE else View.VISIBLE
+                  permOvlBtn.visibility = if (ovlOk) View.GONE else View.VISIBLE
+                  permBatBtn.visibility = if (batOk) View.GONE else View.VISIBLE
+                  permCard.visibility = if (camOk && ovlOk && batOk) View.GONE else View.VISIBLE
+              }
+
+              private fun refreshLiveUi() {
+                  val running = LiveState.serviceRunning
+                  val safe = prefs.safeFaceRatio
+                  val tooClose = running && (LiveState.isTooClose || LiveState.lastFaceRatio > safe * 1.14f)
 
                   statusChip.text = if (running) "Aktif" else "Kapalı"
                   statusChip.setTextColor(if (running) oneUiGreen else textSecondary)
-                  statusChip.background = GradientDrawable().apply {
-                      cornerRadius = dp(16).toFloat()
-                      setColor(if (running) Color.parseColor("#16291D") else surfaceTonal)
-                  }
+                  statusChipBg.setColor(if (running) oneUiGreenBg else surfaceTonal)
 
-                  gaugeView.isRunning = running
-                  gaugeView.isTooClose = tooClose
-                  gaugeView.distanceCm = if (running) prefs.estimatedDistanceCm() else null
+                  gaugeView.updateState(running, tooClose, if (running) LiveState.estimatedDistanceCm(safe) else null)
 
                   toggleBtn.text = if (running) "Korumayı durdur" else "Korumayı başlat"
                   toggleBtn.backgroundTintList = ColorStateList.valueOf(
@@ -1479,18 +1722,8 @@ jobs:
 
                   valClose.text = prefs.getCloseCount().toString()
                   valBreaks.text = prefs.getBreakCount().toString()
-                  val lux = prefs.lastLux
+                  val lux = LiveState.lastLux
                   valLux.text = if (lux >= 0f) "${lux.toInt()} lux" else "-"
-
-                  val camOk = hasCamera()
-                  val ovlOk = Settings.canDrawOverlays(this)
-                  val pm = getSystemService(POWER_SERVICE) as PowerManager
-                  val batOk = pm.isIgnoringBatteryOptimizations(packageName)
-
-                  permCamBtn.visibility = if (camOk) View.GONE else View.VISIBLE
-                  permOvlBtn.visibility = if (ovlOk) View.GONE else View.VISIBLE
-                  permBatBtn.visibility = if (batOk) View.GONE else View.VISIBLE
-                  permCard.visibility = if (camOk && ovlOk && batOk) View.GONE else View.VISIBLE
               }
           }
           EOF
