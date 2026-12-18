@@ -66,8 +66,8 @@ jobs:
                   applicationId = "com.gozkoruma.a34"
                   minSdk = 26
                   targetSdk = 34
-                  versionCode = 6
-                  versionName = "3.1"
+                  versionCode = 7
+                  versionName = "3.2"
               }
               buildTypes {
                   release {
@@ -568,17 +568,102 @@ jobs:
           }
           EOF
 
+          cat << 'EOF' > app/src/main/java/com/gozkoruma/a34/MotionTriggerMonitor.kt
+          package com.gozkoruma.a34
+
+          import android.content.Context
+          import android.hardware.Sensor
+          import android.hardware.SensorEvent
+          import android.hardware.SensorEventListener
+          import android.hardware.SensorManager
+          import android.os.SystemClock
+          import kotlin.math.abs
+          import kotlin.math.sqrt
+
+          class MotionTriggerMonitor(
+              context: Context,
+              private val onSignificantMotion: () -> Unit
+          ) : SensorEventListener {
+              companion object {
+                  private const val MOTION_COOLDOWN_MS = 1400L
+                  private const val LINEAR_ACCEL_THRESHOLD = 1.35f
+                  private const val TILT_DELTA_THRESHOLD = 0.16f
+              }
+
+              private val sensorManager = context.getSystemService(Context.SENSOR_SERVICE) as SensorManager
+              private val accelSensor = sensorManager.getDefaultSensor(Sensor.TYPE_ACCELEROMETER)
+              private var registered = false
+              private var hasBaseline = false
+              private var baseNx = 0f
+              private var baseNy = 0f
+              private var baseNz = 0f
+              private var lastTriggerMs = 0L
+
+              fun start() {
+                  if (registered) return
+                  hasBaseline = false
+                  accelSensor?.let {
+                      sensorManager.registerListener(this, it, SensorManager.SENSOR_DELAY_UI)
+                      registered = true
+                  }
+              }
+
+              fun stop() {
+                  if (!registered) return
+                  sensorManager.unregisterListener(this)
+                  registered = false
+                  hasBaseline = false
+              }
+
+              override fun onSensorChanged(event: SensorEvent) {
+                  val x = event.values[0]
+                  val y = event.values[1]
+                  val z = event.values[2]
+                  val mag = sqrt(x * x + y * y + z * z)
+                  if (mag < 1f) return
+
+                  val nx = x / mag
+                  val ny = y / mag
+                  val nz = z / mag
+
+                  if (!hasBaseline) {
+                      baseNx = nx
+                      baseNy = ny
+                      baseNz = nz
+                      hasBaseline = true
+                      return
+                  }
+
+                  val linearDelta = abs(mag - SensorManager.GRAVITY_EARTH)
+                  val dx = nx - baseNx
+                  val dy = ny - baseNy
+                  val dz = nz - baseNz
+                  val tiltDelta = sqrt(dx * dx + dy * dy + dz * dz)
+
+                  if (linearDelta > LINEAR_ACCEL_THRESHOLD || tiltDelta > TILT_DELTA_THRESHOLD) {
+                      baseNx = nx
+                      baseNy = ny
+                      baseNz = nz
+                      val now = SystemClock.elapsedRealtime()
+                      if (now - lastTriggerMs >= MOTION_COOLDOWN_MS) {
+                          lastTriggerMs = now
+                          onSignificantMotion()
+                      }
+                  }
+              }
+
+              override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) = Unit
+          }
+          EOF
+
           cat << 'EOF' > app/src/main/java/com/gozkoruma/a34/DistanceDetector.kt
           package com.gozkoruma.a34
 
           import android.content.Context
-          import android.hardware.camera2.CaptureRequest
           import android.os.Handler
           import android.os.Looper
-          import android.util.Range
+          import android.os.SystemClock
           import android.util.Size
-          import androidx.camera.camera2.interop.Camera2Interop
-          import androidx.camera.camera2.interop.ExperimentalCamera2Interop
           import androidx.camera.core.CameraSelector
           import androidx.camera.core.ExperimentalGetImage
           import androidx.camera.core.ImageAnalysis
@@ -600,11 +685,13 @@ jobs:
               private val onFaceRatio: (Float?) -> Unit
           ) {
               companion object {
-                  private const val PULSE_SAFE_DELAY_MS = 5000L
-                  private const val PULSE_ALERT_DELAY_MS = 1800L
-                  private const val PULSE_NO_FACE_DELAY_MS = 6000L
-                  private const val PULSE_TIMEOUT_MS = 1500L
-                  private const val CONFIRM_FRAME_GAP_MS = 220L
+                  private const val PULSE_SAFE_DELAY_MS = 8500L
+                  private const val PULSE_ALERT_DELAY_MS = 1500L
+                  private const val PULSE_NO_FACE_DELAY_MS = 9000L
+                  private const val PULSE_TIMEOUT_MS = 1200L
+                  private const val CONFIRM_FRAME_GAP_MS = 120L
+                  private const val MIN_MOTION_RETRIGGER_MS = 1100L
+                  private const val WARMUP_FRAMES_TO_SKIP = 2
               }
 
               private val mainHandler = Handler(Looper.getMainLooper())
@@ -620,6 +707,8 @@ jobs:
               private var isRunning = false
               private var isBurstOpen = false
               private var lastCheckMs = 0L
+              private var lastBurstClosedAtMs = 0L
+              private var warmupFramesSeen = 0
               private var burstCloseConfirmNeeded = false
               private val processingFrame = AtomicBoolean(false)
 
@@ -653,6 +742,18 @@ jobs:
                   }
               }
 
+              fun triggerImmediatePulse() {
+                  if (!isRunning || continuousMode || isBurstOpen) return
+                  val now = SystemClock.elapsedRealtime()
+                  if (now - lastBurstClosedAtMs < MIN_MOTION_RETRIGGER_MS) return
+                  mainHandler.post {
+                      if (isRunning && !continuousMode && !isBurstOpen) {
+                          mainHandler.removeCallbacks(nextPulseRunnable)
+                          openPulseBurst()
+                      }
+                  }
+              }
+
               private fun beginMode() {
                   if (continuousMode) {
                       bindContinuousCamera()
@@ -661,17 +762,11 @@ jobs:
                   }
               }
 
-              @androidx.annotation.OptIn(ExperimentalGetImage::class, ExperimentalCamera2Interop::class)
               private fun buildAnalysis(): ImageAnalysis {
-                  val builder = ImageAnalysis.Builder()
+                  return ImageAnalysis.Builder()
                       .setTargetResolution(Size(320, 240))
                       .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
-                  try {
-                      Camera2Interop.Extender(builder)
-                          .setCaptureRequestOption(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, Range(15, 15))
-                  } catch (_: Exception) {
-                  }
-                  return builder.build()
+                      .build()
               }
 
               @androidx.annotation.OptIn(ExperimentalGetImage::class)
@@ -719,6 +814,7 @@ jobs:
                   if (!isRunning || isBurstOpen) return
                   val provider = cameraProvider ?: return
                   isBurstOpen = true
+                  warmupFramesSeen = 0
                   burstCloseConfirmNeeded = false
                   lastCheckMs = 0L
                   processingFrame.set(false)
@@ -730,6 +826,11 @@ jobs:
                       val analysis = buildAnalysis()
                       analysis.setAnalyzer(executor) { imageProxy ->
                           if (!isRunning || !isBurstOpen) {
+                              imageProxy.close()
+                              return@setAnalyzer
+                          }
+                          if (warmupFramesSeen < WARMUP_FRAMES_TO_SKIP) {
+                              warmupFramesSeen++
                               imageProxy.close()
                               return@setAnalyzer
                           }
@@ -758,8 +859,10 @@ jobs:
                                   val ratio = biggest?.let { it.boundingBox.width().toFloat() / frameW.toFloat() }
                                   if (ratio != null) {
                                       onFaceRatio(ratio)
-                                      val isClose = ratio > getCloseThreshold()
-                                      if (isClose && !burstCloseConfirmNeeded) {
+                                      val threshold = getCloseThreshold()
+                                      val isClose = ratio > threshold
+                                      val isClearlyClose = ratio > threshold * 1.12f
+                                      if (isClose && !isClearlyClose && !burstCloseConfirmNeeded) {
                                           burstCloseConfirmNeeded = true
                                       } else {
                                           val nextDelay = if (isClose) PULSE_ALERT_DELAY_MS else PULSE_SAFE_DELAY_MS
@@ -783,6 +886,7 @@ jobs:
                   mainHandler.removeCallbacks(burstTimeoutRunnable)
                   if (isBurstOpen) {
                       isBurstOpen = false
+                      lastBurstClosedAtMs = SystemClock.elapsedRealtime()
                       try {
                           cameraProvider?.unbindAll()
                       } catch (_: Exception) {
@@ -873,6 +977,7 @@ jobs:
               private var detector: DistanceDetector? = null
               private lateinit var breakManager: BreakTimerManager
               private lateinit var lightMonitor: AmbientLightMonitor
+              private lateinit var motionMonitor: MotionTriggerMonitor
 
               private var isMonitoringActive = false
               private var consecutiveClose = 0
@@ -908,11 +1013,13 @@ jobs:
                   detector?.start()
                   breakManager.start()
                   lightMonitor.start()
+                  motionMonitor.start()
               }
 
               private fun pauseMonitoring() {
                   if (!isMonitoringActive) return
                   isMonitoringActive = false
+                  motionMonitor.stop()
                   detector?.stop()
                   breakManager.pause()
                   lightMonitor.stop()
@@ -966,6 +1073,12 @@ jobs:
                       }
                   }
 
+                  motionMonitor = MotionTriggerMonitor(this) {
+                      if (!inBreak) {
+                          detector?.triggerImmediatePulse()
+                      }
+                  }
+
                   detector = DistanceDetector(
                       context = this,
                       lifecycleOwner = this,
@@ -979,7 +1092,7 @@ jobs:
 
                       val threshold = prefs.safeFaceRatio * 1.14f
                       if (ratio != null && ratio > threshold) {
-                          consecutiveClose++
+                          consecutiveClose = if (ratio > threshold * 1.12f) 2 else consecutiveClose + 1
                           if (consecutiveClose >= 2 && !isCurrentlyTooClose) {
                               isCurrentlyTooClose = true
                               LiveState.isTooClose = true
