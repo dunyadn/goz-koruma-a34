@@ -71,8 +71,8 @@ jobs:
                   applicationId = "com.gozkoruma.a34"
                   minSdk = 26
                   targetSdk = 34
-                  versionCode = 9
-                  versionName = "4.0.1"
+                  versionCode = 10
+                  versionName = "4.0.2"
               }
               buildTypes {
                   release {
@@ -142,7 +142,10 @@ jobs:
 
           cat << 'EOF' > app/src/main/AndroidManifest.xml
           <?xml version="1.0" encoding="utf-8"?>
-          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android"
+              xmlns:tools="http://schemas.android.com/tools">
+              <uses-permission android:name="android.permission.INTERNET" tools:node="remove" />
+              <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" tools:node="remove" />
               <uses-feature android:name="android.hardware.camera.front" android:required="false" />
               <uses-permission android:name="android.permission.CAMERA" />
               <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
@@ -271,6 +274,7 @@ jobs:
                   dailyCameraActiveMs += durationMs.coerceIn(0L, 5000L)
               }
 
+              @Synchronized
               fun telemetrySummary(): String {
                   ensureToday()
                   val secs = (dailyCameraActiveMs / 1000L).toInt()
@@ -400,6 +404,7 @@ jobs:
               private var brRadius = 0f
               private var blRadius = 0f
               private var hasMeasuredCorners = false
+              private var cutoutEdge: Int = 0 // 0=TOP, 1=LEFT, 2=RIGHT, 3=BOTTOM
 
               fun setFullFrame(enabled: Boolean) {
                   if (fullFrame == enabled) return
@@ -411,21 +416,43 @@ jobs:
               }
 
               override fun onApplyWindowInsets(insets: WindowInsets): WindowInsets {
+                  var changed = false
+                  if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                      val cutout = insets.displayCutout
+                      val newEdge = when {
+                          cutout == null -> 0
+                          cutout.safeInsetLeft > 0 && cutout.safeInsetLeft >= cutout.safeInsetTop -> 1
+                          cutout.safeInsetRight > 0 && cutout.safeInsetRight >= cutout.safeInsetTop -> 2
+                          cutout.safeInsetBottom > 0 && cutout.safeInsetBottom > cutout.safeInsetTop -> 3
+                          else -> 0
+                      }
+                      if (newEdge != cutoutEdge) {
+                          cutoutEdge = newEdge
+                          changed = true
+                      }
+                  }
                   if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                       val fallback = 30f * resources.displayMetrics.density
-                      tlRadius = insets.getRoundedCorner(RoundedCorner.POSITION_TOP_LEFT)?.radius?.toFloat()
+                      val newTl = insets.getRoundedCorner(RoundedCorner.POSITION_TOP_LEFT)?.radius?.toFloat()
                           ?.takeIf { it > 0f } ?: fallback
-                      trRadius = insets.getRoundedCorner(RoundedCorner.POSITION_TOP_RIGHT)?.radius?.toFloat()
+                      val newTr = insets.getRoundedCorner(RoundedCorner.POSITION_TOP_RIGHT)?.radius?.toFloat()
                           ?.takeIf { it > 0f } ?: fallback
-                      brRadius = insets.getRoundedCorner(RoundedCorner.POSITION_BOTTOM_RIGHT)?.radius?.toFloat()
+                      val newBr = insets.getRoundedCorner(RoundedCorner.POSITION_BOTTOM_RIGHT)?.radius?.toFloat()
                           ?.takeIf { it > 0f } ?: fallback
-                      blRadius = insets.getRoundedCorner(RoundedCorner.POSITION_BOTTOM_LEFT)?.radius?.toFloat()
+                      val newBl = insets.getRoundedCorner(RoundedCorner.POSITION_BOTTOM_LEFT)?.radius?.toFloat()
                           ?.takeIf { it > 0f } ?: fallback
-                      hasMeasuredCorners = true
-                      if (width > 0 && height > 0) {
-                          rebuildGeometry(width, height)
-                          invalidate()
+                      if (!hasMeasuredCorners || newTl != tlRadius || newTr != trRadius || newBr != brRadius || newBl != blRadius) {
+                          tlRadius = newTl
+                          trRadius = newTr
+                          brRadius = newBr
+                          blRadius = newBl
+                          hasMeasuredCorners = true
+                          changed = true
                       }
+                  }
+                  if (changed && width > 0 && height > 0) {
+                      rebuildGeometry(width, height)
+                      invalidate()
                   }
                   return super.onApplyWindowInsets(insets)
               }
@@ -447,25 +474,53 @@ jobs:
                       blRadius = fallback
                   }
 
-                  val topThick = 9f * d
-                  val sideThin = 2.5f * d
-                  val bottomThin = 2.5f * d
+                  val thick = 9f * d
+                  val thin = 2.5f * d
+                  val topThick = if (cutoutEdge == 0) thick else thin
+                  val leftThick = if (cutoutEdge == 1) thick else thin
+                  val rightThick = if (cutoutEdge == 2) thick else thin
+                  val bottomThick = if (cutoutEdge == 3) thick else thin
 
                   framePath.reset()
                   if (!fullFrame) {
-                      val stripHeight = topThick
-                      outerRect.set(0f, 0f, w.toFloat(), stripHeight)
-                      outerRadii[0] = tlRadius; outerRadii[1] = tlRadius
-                      outerRadii[2] = trRadius; outerRadii[3] = trRadius
-                      outerRadii[4] = 0f; outerRadii[5] = 0f
-                      outerRadii[6] = 0f; outerRadii[7] = 0f
-                      framePath.addRoundRect(outerRect, outerRadii, Path.Direction.CW)
-                      framePaint.shader = LinearGradient(
-                          0f, 0f, 0f, topThick,
-                          Color.parseColor("#FFFF2D46"),
-                          Color.parseColor("#00FF2D46"),
-                          Shader.TileMode.CLAMP
-                      )
+                      when (cutoutEdge) {
+                          1 -> {
+                              outerRect.set(0f, 0f, thick, h.toFloat())
+                              outerRadii[0] = tlRadius; outerRadii[1] = tlRadius
+                              outerRadii[2] = 0f; outerRadii[3] = 0f
+                              outerRadii[4] = 0f; outerRadii[5] = 0f
+                              outerRadii[6] = blRadius; outerRadii[7] = blRadius
+                              framePath.addRoundRect(outerRect, outerRadii, Path.Direction.CW)
+                              framePaint.shader = LinearGradient(0f, 0f, thick, 0f, Color.parseColor("#FFFF2D46"), Color.parseColor("#00FF2D46"), Shader.TileMode.CLAMP)
+                          }
+                          2 -> {
+                              outerRect.set(w - thick, 0f, w.toFloat(), h.toFloat())
+                              outerRadii[0] = 0f; outerRadii[1] = 0f
+                              outerRadii[2] = trRadius; outerRadii[3] = trRadius
+                              outerRadii[4] = brRadius; outerRadii[5] = brRadius
+                              outerRadii[6] = 0f; outerRadii[7] = 0f
+                              framePath.addRoundRect(outerRect, outerRadii, Path.Direction.CW)
+                              framePaint.shader = LinearGradient(w.toFloat(), 0f, w - thick, 0f, Color.parseColor("#FFFF2D46"), Color.parseColor("#00FF2D46"), Shader.TileMode.CLAMP)
+                          }
+                          3 -> {
+                              outerRect.set(0f, h - thick, w.toFloat(), h.toFloat())
+                              outerRadii[0] = 0f; outerRadii[1] = 0f
+                              outerRadii[2] = 0f; outerRadii[3] = 0f
+                              outerRadii[4] = brRadius; outerRadii[5] = brRadius
+                              outerRadii[6] = blRadius; outerRadii[7] = blRadius
+                              framePath.addRoundRect(outerRect, outerRadii, Path.Direction.CW)
+                              framePaint.shader = LinearGradient(0f, h.toFloat(), 0f, h - thick, Color.parseColor("#FFFF2D46"), Color.parseColor("#00FF2D46"), Shader.TileMode.CLAMP)
+                          }
+                          else -> {
+                              outerRect.set(0f, 0f, w.toFloat(), thick)
+                              outerRadii[0] = tlRadius; outerRadii[1] = tlRadius
+                              outerRadii[2] = trRadius; outerRadii[3] = trRadius
+                              outerRadii[4] = 0f; outerRadii[5] = 0f
+                              outerRadii[6] = 0f; outerRadii[7] = 0f
+                              framePath.addRoundRect(outerRect, outerRadii, Path.Direction.CW)
+                              framePaint.shader = LinearGradient(0f, 0f, 0f, thick, Color.parseColor("#FFFF2D46"), Color.parseColor("#00FF2D46"), Shader.TileMode.CLAMP)
+                          }
+                      }
                       return
                   }
 
@@ -476,15 +531,15 @@ jobs:
                   outerRadii[6] = blRadius; outerRadii[7] = blRadius
                   framePath.addRoundRect(outerRect, outerRadii, Path.Direction.CW)
 
-                  innerRect.set(sideThin, topThick, w - sideThin, h - bottomThin)
-                  val inTlX = (tlRadius - sideThin).coerceAtLeast(0f)
+                  innerRect.set(leftThick, topThick, w - rightThick, h - bottomThick)
+                  val inTlX = (tlRadius - leftThick).coerceAtLeast(0f)
                   val inTlY = (tlRadius - topThick).coerceAtLeast(0f)
-                  val inTrX = (trRadius - sideThin).coerceAtLeast(0f)
+                  val inTrX = (trRadius - rightThick).coerceAtLeast(0f)
                   val inTrY = (trRadius - topThick).coerceAtLeast(0f)
-                  val inBrX = (brRadius - sideThin).coerceAtLeast(0f)
-                  val inBrY = (brRadius - bottomThin).coerceAtLeast(0f)
-                  val inBlX = (blRadius - sideThin).coerceAtLeast(0f)
-                  val inBlY = (blRadius - bottomThin).coerceAtLeast(0f)
+                  val inBrX = (brRadius - rightThick).coerceAtLeast(0f)
+                  val inBrY = (brRadius - bottomThick).coerceAtLeast(0f)
+                  val inBlX = (blRadius - leftThick).coerceAtLeast(0f)
+                  val inBlY = (blRadius - bottomThick).coerceAtLeast(0f)
 
                   innerRadii[0] = inTlX; innerRadii[1] = inTlY
                   innerRadii[2] = inTrX; innerRadii[3] = inTrY
@@ -492,16 +547,18 @@ jobs:
                   innerRadii[6] = inBlX; innerRadii[7] = inBlY
                   framePath.addRoundRect(innerRect, innerRadii, Path.Direction.CW)
 
-                  framePaint.shader = LinearGradient(
-                      0f, 0f, 0f, h.toFloat(),
-                      intArrayOf(
-                          Color.parseColor("#FFFF2D46"),
-                          Color.parseColor("#D8FF2D46"),
-                          Color.parseColor("#C4E5484D")
-                      ),
-                      floatArrayOf(0f, 0.14f, 1f),
-                      Shader.TileMode.CLAMP
+                  val gradColors = intArrayOf(
+                      Color.parseColor("#FFFF2D46"),
+                      Color.parseColor("#D8FF2D46"),
+                      Color.parseColor("#C4E5484D")
                   )
+                  val gradStops = floatArrayOf(0f, 0.14f, 1f)
+                  framePaint.shader = when (cutoutEdge) {
+                      1 -> LinearGradient(0f, 0f, w.toFloat(), 0f, gradColors, gradStops, Shader.TileMode.CLAMP)
+                      2 -> LinearGradient(w.toFloat(), 0f, 0f, 0f, gradColors, gradStops, Shader.TileMode.CLAMP)
+                      3 -> LinearGradient(0f, h.toFloat(), 0f, 0f, gradColors, gradStops, Shader.TileMode.CLAMP)
+                      else -> LinearGradient(0f, 0f, 0f, h.toFloat(), gradColors, gradStops, Shader.TileMode.CLAMP)
+                  }
               }
 
               override fun onDetachedFromWindow() {
@@ -643,6 +700,27 @@ jobs:
                   const val WORK_INTERVAL_MS = 20 * 60 * 1000L
                   const val BLINK_INTERVAL_MS = 4 * 60 * 1000L
                   const val BREAK_DURATION_SEC = 20
+
+                  fun vibrateProximityRandom(context: Context): Int {
+                      val vibrator = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                          (context.getSystemService(Context.VIBRATOR_MANAGER_SERVICE) as VibratorManager).defaultVibrator
+                      } else {
+                          @Suppress("DEPRECATION")
+                          context.getSystemService(Context.VIBRATOR_SERVICE) as Vibrator
+                      }
+                      if (!vibrator.hasVibrator()) return 0
+                      val taps = Random.nextInt(1, 6)
+                      val timings = LongArray(taps * 2)
+                      val amps = IntArray(taps * 2)
+                      for (i in 0 until taps) {
+                          timings[i * 2] = if (i == 0) 0L else Random.nextLong(60L, 131L)
+                          amps[i * 2] = 0
+                          timings[i * 2 + 1] = Random.nextLong(28L, 59L)
+                          amps[i * 2 + 1] = Random.nextInt(55, 126)
+                      }
+                      vibrator.vibrate(VibrationEffect.createWaveform(timings, amps, -1))
+                      return taps
+                  }
               }
 
               private val handler = Handler(Looper.getMainLooper())
@@ -746,21 +824,7 @@ jobs:
                   }
               }
 
-              fun vibrateProximityRandom(): Int {
-                  val vibrator = getVibrator()
-                  if (!vibrator.hasVibrator()) return 0
-                  val taps = Random.nextInt(1, 6)
-                  val timings = LongArray(taps * 2)
-                  val amps = IntArray(taps * 2)
-                  for (i in 0 until taps) {
-                      timings[i * 2] = if (i == 0) 0L else Random.nextLong(60L, 130L)
-                      amps[i * 2] = 0
-                      timings[i * 2 + 1] = Random.nextLong(28L, 58L)
-                      amps[i * 2 + 1] = Random.nextInt(55, 125)
-                  }
-                  vibrator.vibrate(VibrationEffect.createWaveform(timings, amps, -1))
-                  return taps
-              }
+              fun vibrateProximityRandom(): Int = Companion.vibrateProximityRandom(context)
 
               fun vibrateMicro(singleSoft: Boolean = false) {
                   val vibrator = getVibrator()
@@ -856,7 +920,7 @@ jobs:
            * - Fires ONCE only AFTER significant motion settles (750ms stillness window),
            *   respecting profile cooldown (28s in Hybrid Eco).
            * - Flat/desk & face-down lock (|z| > 9.0 m/s^2 + low lateral tilt) pauses camera completely.
-           * - Soft virtual-proximity guard for Galaxy A34 (only locks pocket when paired with < 2 lux).
+           * - Zero TYPE_PROXIMITY registration (avoids Galaxy A34 virtual proximity wakeups).
            */
           class MotionTriggerMonitor(
               context: Context,
@@ -907,6 +971,7 @@ jobs:
                   hasBaseline = false
                   isFlatOnSurface = false
                   lastReportedLock = false
+                  lastTriggerMs = SystemClock.elapsedRealtime()
                   accelSensor?.let {
                       val latencyUs = if (it.fifoMaxEventCount > 0) 1_500_000 else 0
                       sensorManager.registerListener(this, it, SensorManager.SENSOR_DELAY_NORMAL, latencyUs)
@@ -993,6 +1058,7 @@ jobs:
           import android.hardware.camera2.CameraManager
           import android.media.AudioManager
           import android.os.BatteryManager
+          import android.os.Build
           import android.os.Handler
           import android.os.Looper
           import android.os.PowerManager
@@ -1011,6 +1077,7 @@ jobs:
           import com.google.mlkit.vision.face.FaceDetectorOptions
           import java.util.concurrent.Executors
           import java.util.concurrent.atomic.AtomicBoolean
+          import java.util.concurrent.atomic.AtomicInteger
 
           /**
            * v4.0 Ultra-Low-Power Hybrid Eco Detector:
@@ -1037,7 +1104,6 @@ jobs:
                   private const val CONFIRM_FRAME_GAP_MS = 140L
                   private const val WARMUP_FRAMES_TO_SKIP = 2
                   private const val EXTERNAL_CAMERA_RETRY_MS = 5000L
-                  private const val POSTURE_LOCK_RECHECK_MS = 15_000L
               }
 
               private val mainHandler = Handler(Looper.getMainLooper())
@@ -1060,6 +1126,7 @@ jobs:
               private val frontCameraId: String? = findFrontCameraId()
               private var cameraProvider: ProcessCameraProvider? = null
               private var availabilityRegistered = false
+              private var callModeListener: Any? = null
 
               @Volatile private var isRunning = false
               @Volatile private var isBurstOpen = false
@@ -1071,10 +1138,11 @@ jobs:
               @Volatile private var burstCloseConfirmNeeded = false
               @Volatile private var consecutiveSafeBursts = 0
               private val processingFrame = AtomicBoolean(false)
+              private val burstGeneration = AtomicInteger(0)
 
               private val availabilityCallback = object : CameraManager.AvailabilityCallback() {
                   override fun onCameraUnavailable(cameraId: String) {
-                      val ownRecentClose = SystemClock.elapsedRealtime() - lastOwnBurstClosedAtMs < 350L
+                      val ownRecentClose = SystemClock.elapsedRealtime() - lastOwnBurstClosedAtMs < 900L
                       if (frontCameraId != null && cameraId == frontCameraId && !isBurstOpen && !ownRecentClose) {
                           externalCameraInUse = true
                           if (isRunning && !continuousMode) {
@@ -1102,8 +1170,9 @@ jobs:
 
               private val burstTimeoutRunnable = Runnable {
                   if (isBurstOpen && !continuousMode) {
+                      val gen = burstGeneration.get()
                       val delay = applyPowerBrake(getProfile().noFaceMs)
-                      closeBurstAndSchedule(delay, reportNull = true)
+                      closeBurstAndSchedule(gen, delay, reportNull = true)
                   }
               }
 
@@ -1147,6 +1216,19 @@ jobs:
                       } catch (_: Exception) {
                       }
                   }
+                  if (!continuousMode && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && callModeListener == null) {
+                      try {
+                          val listener = AudioManager.OnModeChangedListener { mode ->
+                              val inCall = mode == AudioManager.MODE_IN_CALL || mode == AudioManager.MODE_IN_COMMUNICATION
+                              if (!inCall && isRunning && !isBurstOpen && !externalCameraInUse && !isPostureLocked()) {
+                                  scheduleNextPulse(1500L)
+                              }
+                          }
+                          audioManager.addOnModeChangedListener(ContextCompat.getMainExecutor(context), listener)
+                          callModeListener = listener
+                      } catch (_: Exception) {
+                      }
+                  }
                   if (cameraProvider != null) {
                       beginMode()
                   } else {
@@ -1176,6 +1258,7 @@ jobs:
 
               fun onProfileUpdated() {
                   if (!isRunning || continuousMode || isBurstOpen) return
+                  if (externalCameraInUse || isPostureLocked()) return
                   consecutiveSafeBursts = 0
                   scheduleNextPulse(1000L)
               }
@@ -1198,7 +1281,8 @@ jobs:
                   if (continuousMode) {
                       bindContinuousCamera()
                   } else {
-                      openPulseBurst()
+                      // Give batched accelerometer 250ms to report flat/desk posture before first camera wakeup
+                      scheduleNextPulse(250L)
                   }
               }
 
@@ -1220,7 +1304,7 @@ jobs:
                   try {
                       val analysis = buildAnalysis()
                       analysis.setAnalyzer(executor) { imageProxy ->
-                          val now = System.currentTimeMillis()
+                          val now = SystemClock.elapsedRealtime()
                           if (now - lastCheckMs < continuousIntervalMs || !processingFrame.compareAndSet(false, true)) {
                               imageProxy.close()
                               return@setAnalyzer
@@ -1237,6 +1321,7 @@ jobs:
                           val input = InputImage.fromMediaImage(mediaImage, rotation)
                           detector.process(input)
                               .addOnSuccessListener { faces ->
+                                  if (!isRunning) return@addOnSuccessListener
                                   val biggest = faces.maxByOrNull { it.boundingBox.width() }
                                   val ratio = biggest?.let { it.boundingBox.width().toFloat() / frameW.toFloat() }
                                   onFaceRatio(ratio)
@@ -1262,13 +1347,22 @@ jobs:
                       // Zero polling while flat on desk; onPostureLockChanged(false) wakes us immediately.
                       return
                   }
-                  if (externalCameraInUse || isInCall()) {
+                  if (externalCameraInUse) {
                       onStatusUpdate("Kamera Meşgul")
-                      scheduleNextPulse(EXTERNAL_CAMERA_RETRY_MS)
+                      // AvailabilityCallback wakes us when the external app releases the camera
+                      return
+                  }
+                  if (isInCall()) {
+                      onStatusUpdate("Kamera Meşgul")
+                      // On API 31+ OnModeChangedListener wakes us when the call ends; fallback 30s on older APIs
+                      if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) {
+                          scheduleNextPulse(30_000L)
+                      }
                       return
                   }
                   val provider = cameraProvider ?: return
 
+                  val gen = burstGeneration.incrementAndGet()
                   isBurstOpen = true
                   burstOpenedAtMs = SystemClock.elapsedRealtime()
                   warmupFramesSeen = 0
@@ -1282,7 +1376,7 @@ jobs:
                   try {
                       val analysis = buildAnalysis()
                       analysis.setAnalyzer(executor) { imageProxy ->
-                          if (!isRunning || !isBurstOpen) {
+                          if (!isRunning || !isBurstOpen || gen != burstGeneration.get()) {
                               imageProxy.close()
                               return@setAnalyzer
                           }
@@ -1291,7 +1385,7 @@ jobs:
                               imageProxy.close()
                               return@setAnalyzer
                           }
-                          val now = System.currentTimeMillis()
+                          val now = SystemClock.elapsedRealtime()
                           if (burstCloseConfirmNeeded && now - lastCheckMs < CONFIRM_FRAME_GAP_MS) {
                               imageProxy.close()
                               return@setAnalyzer
@@ -1312,6 +1406,9 @@ jobs:
                           val input = InputImage.fromMediaImage(mediaImage, rotation)
                           detector.process(input)
                               .addOnSuccessListener { faces ->
+                                  if (!isRunning || !isBurstOpen || gen != burstGeneration.get()) {
+                                      return@addOnSuccessListener
+                                  }
                                   val biggest = faces.maxByOrNull { it.boundingBox.width() }
                                   val ratio = biggest?.let { it.boundingBox.width().toFloat() / frameW.toFloat() }
                                   if (ratio != null) {
@@ -1335,19 +1432,27 @@ jobs:
                                               }
                                           }
                                           val finalDelay = applyPowerBrake(nextBaseMs)
-                                          mainHandler.post { closeBurstAndSchedule(finalDelay, reportNull = false) }
+                                          closeBurstAndSchedule(gen, finalDelay, reportNull = false)
                                       }
                                   }
                               }
+                              .addOnFailureListener {
+                                  if (isRunning && isBurstOpen && gen == burstGeneration.get()) {
+                                      val delay = applyPowerBrake(getProfile().noFaceMs)
+                                      closeBurstAndSchedule(gen, delay, reportNull = true)
+                                  }
+                              }
                               .addOnCompleteListener {
-                                  processingFrame.set(false)
+                                  if (gen == burstGeneration.get()) {
+                                      processingFrame.set(false)
+                                  }
                                   imageProxy.close()
                               }
                       }
                       provider.unbindAll()
                       provider.bindToLifecycle(lifecycleOwner, CameraSelector.DEFAULT_FRONT_CAMERA, analysis)
                   } catch (_: Exception) {
-                      closeBurstAndSchedule(applyPowerBrake(getProfile().noFaceMs), reportNull = true)
+                      closeBurstAndSchedule(gen, applyPowerBrake(getProfile().noFaceMs), reportNull = true)
                   }
               }
 
@@ -1359,14 +1464,17 @@ jobs:
                           cameraProvider?.unbindAll()
                       } catch (_: Exception) {
                       } finally {
+                          burstGeneration.incrementAndGet()
                           lastOwnBurstClosedAtMs = SystemClock.elapsedRealtime()
                           isBurstOpen = false
+                          processingFrame.set(false)
                           LiveState.recordCameraBurst(elapsed)
                       }
                   }
               }
 
-              private fun closeBurstAndSchedule(nextDelayMs: Long, reportNull: Boolean) {
+              private fun closeBurstAndSchedule(expectedGen: Int, nextDelayMs: Long, reportNull: Boolean) {
+                  if (expectedGen != burstGeneration.get()) return
                   closeBurstOnly()
                   if (reportNull) {
                       onFaceRatio(null)
@@ -1399,6 +1507,7 @@ jobs:
 
               fun stop() {
                   isRunning = false
+                  burstGeneration.incrementAndGet()
                   externalCameraInUse = false
                   mainHandler.removeCallbacks(nextPulseRunnable)
                   mainHandler.removeCallbacks(burstTimeoutRunnable)
@@ -1409,6 +1518,13 @@ jobs:
                       }
                       availabilityRegistered = false
                   }
+                  if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && callModeListener != null) {
+                      try {
+                          audioManager.removeOnModeChangedListener(callModeListener as AudioManager.OnModeChangedListener)
+                      } catch (_: Exception) {
+                      }
+                      callModeListener = null
+                  }
                   closeBurstOnly()
                   try {
                       cameraProvider?.unbindAll()
@@ -1418,7 +1534,16 @@ jobs:
 
               fun release() {
                   stop()
-                  detector.close()
+                  try {
+                      executor.execute {
+                          try {
+                              detector.close()
+                          } catch (_: Exception) {
+                          }
+                      }
+                  } catch (_: Exception) {
+                      try { detector.close() } catch (_: Exception) {}
+                  }
                   executor.shutdown()
               }
           }
@@ -1453,6 +1578,7 @@ jobs:
           import android.os.Handler
           import android.os.Looper
           import android.os.PowerManager
+          import android.os.SystemClock
           import android.provider.Settings
           import android.view.Gravity
           import android.view.View
@@ -1470,6 +1596,8 @@ jobs:
                   const val ACTION_TEST_FRAME = "com.gozkoruma.a34.TEST_FRAME"
                   const val ACTION_UPDATE_FILTER = "com.gozkoruma.a34.UPDATE_FILTER"
                   const val ACTION_PROFILE_CHANGED = "com.gozkoruma.a34.PROFILE_CHANGED"
+                  const val ACTION_CAL_PAUSE = "com.gozkoruma.a34.CAL_PAUSE"
+                  const val ACTION_CAL_RESUME = "com.gozkoruma.a34.CAL_RESUME"
                   private const val CHANNEL_ID = "goz_koruma_statusbar_v3"
                   private const val NOTIF_ID = 1034
               }
@@ -1510,6 +1638,7 @@ jobs:
               private val iconSafe: IconCompat by lazy { renderEyeIcon(IconMode.SAFE) }
               private val iconCloseAlert: IconCompat by lazy { renderEyeIcon(IconMode.CLOSE_ALERT) }
               private val iconBlink: IconCompat by lazy { renderEyeIcon(IconMode.BLINK) }
+              private val countdownIconCache = arrayOfNulls<IconCompat>(21)
               private val openPendingIntent: PendingIntent by lazy {
                   PendingIntent.getActivity(this, 0, Intent(this, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE)
               }
@@ -1535,10 +1664,10 @@ jobs:
                   if (isMonitoringActive) return
                   isMonitoringActive = true
                   LiveState.engineStatus = "Eko Bekleme"
-                  detector?.start()
-                  breakManager.start()
-                  lightMonitor.start()
                   motionMonitor.start()
+                  lightMonitor.start()
+                  breakManager.start()
+                  detector?.start()
               }
 
               private fun pauseMonitoring() {
@@ -1551,9 +1680,7 @@ jobs:
                   isCurrentlyTooClose = false
                   LiveState.isTooClose = false
                   isTestFrameActive = false
-                  mainHandler.removeCallbacks(hideTestFrameRunnable)
-                  mainHandler.removeCallbacks(blinkResetRunnable)
-                  mainHandler.removeCallbacks(blinkResetRunnable)
+                  mainHandler.removeCallbacksAndMessages(null)
                   removePerimeterImmediate()
                   warmOverlay?.let { view ->
                       if (view.isAttachedToWindow) {
@@ -1659,7 +1786,7 @@ jobs:
                               LiveState.engineStatus = "Yakın Uyarı"
                               prefs.incrementCloseCount()
                               LiveState.todayCloseCount = prefs.getCloseCount()
-                              val now = System.currentTimeMillis()
+                              val now = SystemClock.elapsedRealtime()
                               if (prefs.proximityVibrateEnabled && now - lastProximityVibrateMs > 6000L) {
                                   lastProximityVibrateMs = now
                                   breakManager.vibrateProximityRandom()
@@ -1703,7 +1830,9 @@ jobs:
                   super.onStartCommand(intent, flags, startId)
                   when (intent?.action) {
                       ACTION_STOP -> stopSelf()
-                      ACTION_TEST_BREAK -> breakManager.startBreak()
+                      ACTION_TEST_BREAK -> if (isMonitoringActive) breakManager.startBreak()
+                      ACTION_CAL_PAUSE -> detector?.stop()
+                      ACTION_CAL_RESUME -> mainHandler.postDelayed({ if (isMonitoringActive) detector?.start() }, 300L)
                       ACTION_TEST_FRAME -> {
                           isTestFrameActive = true
                           updatePerimeterAlert()
@@ -1760,7 +1889,9 @@ jobs:
                               PixelFormat.TRANSLUCENT
                           ).apply {
                               gravity = Gravity.TOP or Gravity.START
-                              alpha = minOf(0.70f, safeOverlayWindowAlpha())
+                              val maxAlpha = safeOverlayWindowAlpha()
+                              val warmAlpha = minOf(0.24f, maxAlpha * 0.30f)
+                              alpha = minOf(0.70f, (((maxAlpha - warmAlpha) / (1f - warmAlpha)) - 0.01f).coerceIn(0.10f, maxAlpha))
                               if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
                                   layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
                                   fitInsetsTypes = 0
@@ -1779,7 +1910,7 @@ jobs:
                               .alpha(0f)
                               .setDuration(180L)
                               .withEndAction {
-                                  if (!isCurrentlyTooClose && !isTestFrameActive) {
+                                  if (!((isCurrentlyTooClose && isMonitoringActive && prefs.edgeGlowEnabled) || isTestFrameActive)) {
                                       removePerimeterImmediate()
                                   }
                               }
@@ -1818,7 +1949,7 @@ jobs:
                                   WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
                               PixelFormat.TRANSLUCENT
                           ).apply {
-                              alpha = minOf(0.25f, safeOverlayWindowAlpha() * 0.30f)
+                              alpha = minOf(0.24f, safeOverlayWindowAlpha() * 0.30f)
                               if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
                                   layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
                                   fitInsetsTypes = 0
@@ -1830,9 +1961,10 @@ jobs:
                           } catch (_: Exception) {
                           }
                       } else if (!shouldShow && warmOverlay != null) {
-                          try {
-                              wm.removeView(warmOverlay)
-                          } catch (_: Exception) {
+                          warmOverlay?.let { view ->
+                              if (view.isAttachedToWindow) {
+                                  try { wm.removeView(view) } catch (_: Exception) {}
+                              }
                           }
                           warmOverlay = null
                       }
@@ -1840,6 +1972,8 @@ jobs:
               }
 
               private fun renderCountdownIcon(breakSec: Int): IconCompat {
+                  val sec = breakSec.coerceIn(0, 20)
+                  countdownIconCache[sec]?.let { return it }
                   val size = 64
                   val bmp = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
                   val canvas = Canvas(bmp)
@@ -1851,7 +1985,7 @@ jobs:
                   }
                   val fm = tp.fontMetrics
                   canvas.drawText(breakSec.toString(), size / 2f, size / 2f - (fm.ascent + fm.descent) / 2f, tp)
-                  return IconCompat.createWithBitmap(bmp)
+                  return IconCompat.createWithBitmap(bmp).also { countdownIconCache[sec] = it }
               }
 
               private fun renderEyeIcon(mode: IconMode): IconCompat {
@@ -2010,6 +2144,7 @@ jobs:
               private var calTimer: CountDownTimer? = null
               private var calStartRunnable: Runnable? = null
               private var calRestartRunnable: Runnable? = null
+              private var calPausedService: Boolean = false
               private val uiHandler = Handler(Looper.getMainLooper())
 
               // Native Samsung One UI 7 AMOLED Dark Tokens
@@ -2025,6 +2160,9 @@ jobs:
               private val oneUiGreenBg = Color.parseColor("#16291D")
               private val oneUiAmberBg = Color.parseColor("#2C2415")
               private val oneUiRedBg = Color.parseColor("#2B191B")
+              private val cslBlue by lazy { ColorStateList.valueOf(oneUiBlue) }
+              private val cslRed by lazy { ColorStateList.valueOf(oneUiRed) }
+              private val cslTonal by lazy { ColorStateList.valueOf(surfaceTonal) }
               private val textPrimary = Color.parseColor("#FAFAFA")
               private val textSecondary = Color.parseColor("#8E8E93")
 
@@ -2274,7 +2412,7 @@ jobs:
                   )
                   testRow1.addView(
                       makeTonalPill("Titreşim testi") {
-                          val n = BreakTimerManager(this, {}, {}, {}).vibrateProximityRandom()
+                          val n = BreakTimerManager.vibrateProximityRandom(this)
                           Toast.makeText(this, "$n tık rastgele titreşim verildi", Toast.LENGTH_SHORT).show()
                       },
                       LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { marginStart = dp(5) }
@@ -2483,18 +2621,38 @@ jobs:
                   uiHandler.postDelayed(uiTicker, 1000L)
               }
 
+              private fun cancelActiveCalibration() {
+                  calTimer?.cancel()
+                  calTimer = null
+                  calStartRunnable?.let { uiHandler.removeCallbacks(it) }
+                  calStartRunnable = null
+                  calRestartRunnable?.let { uiHandler.removeCallbacks(it) }
+                  calRestartRunnable = null
+                  if (calDetector != null) {
+                      calDetector?.release()
+                      calDetector = null
+                  }
+                  if (::calibrateBtn.isInitialized && !calibrateBtn.isEnabled) {
+                      calibrateBtn.isEnabled = true
+                      calibrateBtn.text = "5 sn güvenli mesafe kalibrasyonu (~35 cm)"
+                  }
+                  if (calPausedService && LiveState.serviceRunning) {
+                      calPausedService = false
+                      try {
+                          startService(Intent(this, EyeOverlayService::class.java).apply { action = EyeOverlayService.ACTION_CAL_RESUME })
+                      } catch (_: Exception) {
+                      }
+                  }
+              }
+
               override fun onStop() {
                   uiHandler.removeCallbacks(uiTicker)
+                  cancelActiveCalibration()
                   super.onStop()
               }
 
               override fun onDestroy() {
-                  calTimer?.cancel()
-                  calTimer = null
-                  calStartRunnable?.let { uiHandler.removeCallbacks(it) }
-                  calRestartRunnable?.let { uiHandler.removeCallbacks(it) }
-                  calDetector?.release()
-                  calDetector = null
+                  cancelActiveCalibration()
                   super.onDestroy()
               }
 
@@ -2522,9 +2680,12 @@ jobs:
                       requestBasePermissions()
                       return
                   }
-                  ContextCompat.startForegroundService(this, Intent(this, EyeOverlayService::class.java))
-                  LiveState.serviceRunning = true
-                  refreshLiveUi()
+                  try {
+                      ContextCompat.startForegroundService(this, Intent(this, EyeOverlayService::class.java))
+                  } catch (_: Exception) {
+                      Toast.makeText(this, "Servis başlatılamadı, tekrar deneyin.", Toast.LENGTH_SHORT).show()
+                  }
+                  uiHandler.postDelayed({ refreshLiveUi() }, 200L)
               }
 
               private fun startCalibration() {
@@ -2533,10 +2694,13 @@ jobs:
                       return
                   }
                   val wasRunning = LiveState.serviceRunning
+                  calPausedService = wasRunning
                   calibrateBtn.isEnabled = false
                   if (wasRunning) {
-                      startService(Intent(this, EyeOverlayService::class.java).apply { action = EyeOverlayService.ACTION_STOP })
-                      LiveState.serviceRunning = false
+                      try {
+                          startService(Intent(this, EyeOverlayService::class.java).apply { action = EyeOverlayService.ACTION_CAL_PAUSE })
+                      } catch (_: Exception) {
+                      }
                   }
 
                   val startRun = Runnable {
@@ -2583,18 +2747,17 @@ jobs:
                               }
                               if (wasRunning) {
                                   val restartRun = Runnable {
-                                      if (!isFinishing && !isDestroyed) {
+                                      calPausedService = false
+                                      if (!isFinishing && !isDestroyed && LiveState.serviceRunning) {
                                           try {
-                                              ContextCompat.startForegroundService(this@MainActivity, Intent(this@MainActivity, EyeOverlayService::class.java))
-                                              LiveState.serviceRunning = true
+                                              startService(Intent(this@MainActivity, EyeOverlayService::class.java).apply { action = EyeOverlayService.ACTION_CAL_RESUME })
                                           } catch (_: Exception) {
-                                              LiveState.serviceRunning = false
                                           }
                                           refreshLiveUi()
                                       }
                                   }
                                   calRestartRunnable = restartRun
-                                  uiHandler.postDelayed(restartRun, 350L)
+                                  uiHandler.postDelayed(restartRun, 250L)
                               } else {
                                   refreshLiveUi()
                               }
@@ -2620,7 +2783,7 @@ jobs:
               private fun refreshLiveUi() {
                   val running = LiveState.serviceRunning
                   val safe = prefs.safeFaceRatio
-                  val tooClose = running && (LiveState.isTooClose || LiveState.lastFaceRatio > safe * 1.14f)
+                  val tooClose = running && LiveState.isTooClose
                   val statusText = if (running) LiveState.engineStatus else "Kapalı"
 
                   statusChip.text = statusText
@@ -2647,13 +2810,14 @@ jobs:
                   telemetryTv.text = LiveState.telemetrySummary()
 
                   toggleBtn.text = if (running) "Korumayı durdur" else "Korumayı başlat"
-                  toggleBtn.backgroundTintList = ColorStateList.valueOf(
-                      when {
-                          !running -> oneUiBlue
-                          tooClose -> oneUiRed
-                          else -> surfaceTonal
-                      }
-                  )
+                  val desiredTint = when {
+                      !running -> cslBlue
+                      tooClose -> cslRed
+                      else -> cslTonal
+                  }
+                  if (toggleBtn.backgroundTintList !== desiredTint) {
+                      toggleBtn.backgroundTintList = desiredTint
+                  }
                   toggleBtn.setTextColor(textPrimary)
 
                   valClose.text = LiveState.todayCloseCount.toString()
@@ -2672,19 +2836,19 @@ jobs:
       - name: Build Debug APK
         run: |
           gradle assembleDebug --no-daemon
-          cp app/build/outputs/apk/debug/app-debug.apk GozKorumaA34-v4.0.1.apk
+          cp app/build/outputs/apk/debug/app-debug.apk GozKorumaA34-v4.0.2.apk
 
       - name: Publish Direct APK to GitHub Releases
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v4.0.1
-          name: Göz Koruma A34 v4.0.1 (Kör Denetim Sertleştirmesi)
+          tag_name: v4.0.2
+          name: Göz Koruma A34 v4.0.2 (Kör Denetim Tur 2-3 Sertleştirmesi)
           body: |
             - **Hibrit Eko Modu + Adaptive Backoff:** 45–120 sn güvenli aralık, 28 sn durulma (settle) bekleme, masa/ters/cep kilidi, WhatsApp/Instagram kamera çakışma kalkanı ve Pil Tasarrufu 2x freni.
             - **Asimetrik Kırmızı Çevre Çerçevesi:** Üst 9 dp kalın, yanlar/alt 2.5 dp ince, 120 Hz'de 0 fps tamamen statik çizim ve Çerçeve Testi butonu.
             - **One UI 7 AMOLED:** Pil profili seçici (Hibrit Eko / Dengeli / Hızlı), canlı günlük kamera telemetrisi ve tabular rakamlar.
             - **v4.0.1 Kör Denetim Düzeltmeleri:** Android 14/15 `START_NOT_STICKY` + FGS izin kalkanı, `externalCameraInUse` sıfırlama, birleşik overlay opaklık (<0.80) garantisi, thread-safe burst sayaçları, masa kilidinde sıfır polling ve `startCalibration()` yaşam döngüsü temizliği.
           target_commitish: main
-          files: GozKorumaA34-v4.0.1.apk
+          files: GozKorumaA34-v4.0.2.apk
           fail_on_unmatched_files: true
           make_latest: true
